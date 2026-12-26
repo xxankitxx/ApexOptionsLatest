@@ -388,7 +388,7 @@ test('other panels: clamps and ellipses on sentences are gone; one-line labels s
   n=node({scrollWidth:100});hover({target:n});assert.equal(n.title,'');
 });
 test('wordy panels: premium-held-up and who-agrees keep their glance and fold the rest behind "More", state kept',()=>{
-  const js=source('panels.js');
+  const js=source('panels.js').replace(/\r\n/g,'\n');
   const fold=new Function(js.slice(js.indexOf('function foldMore('),js.indexOf('// 10 Dec (owner): the account'))+';return foldMore;')();
   assert.equal(fold({querySelector:()=>null},'2 earlier today','<p>x</p>'),'<details class="ph-more"><summary><b>More</b> <span>2 earlier today</span></summary><p>x</p></details>');
   assert.match(fold({querySelector:()=>({open:true})},'a','b'),/^<details class="ph-more" open>/);        // the owner's choice survives a redraw

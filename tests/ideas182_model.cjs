@@ -146,7 +146,7 @@ test('fill, exit-decision and close readings are written once and never replaced
   // The alternate -1 must be obtainable from its six contributions.
   const alt=foreign.stages[0][1].fill;
   alt.split=alt.split.map(([, ,budget],i)=>[0,i===0?1:0,budget]);
-  Object.assign(alt,{at:102,net:-1,score:-1,grade:'Mixed',lo:-1,hi:-1,
+  Object.assign(alt,{at:102,net:-1,score:-1,grade:'Mixed',strictGrade:'Mixed',lo:-1,hi:-1,
     factors:[-1,0,0,0,0,0],capturedBy:'observer'});
   foreign.stages[0][1].close={...foreign.stages[0][1].close,at:999};                // from the future: ignored
   m.merge(flat,foreign);

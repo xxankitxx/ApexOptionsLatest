@@ -86,7 +86,7 @@
     const word=window.ApexEvidence?.gradeWord||(g=>g);
     // Mirrors insights.js exactly: a thin covered budget is stated in words, with no headline number.
     const thin=finite(window.ApexEvidence?.THIN)?window.ApexEvidence.THIN:25;
-    const headline=!a?'':a.score!=null?word(a.grade):a.coverage>=thin?'Points so far · no score yet':
+    const headline=!a?'':a.score!=null?a.grade:a.coverage>=thin?'Points so far · no score yet':
       a.coverage>0?'Too little evidence · '+sig(a.net)+' on '+(finite(a.coverage)?Number(a.coverage.toFixed(1)):'—')+' of 100 points':'Awaiting inputs';
     const amount=!a||!a.coverage?'':a.score!=null?sig(a.score):a.coverage>=thin?sig(a.net):'';
     const contract=a?(a.strike??'—')+' '+(a.side==='CE'?'CALL':a.side==='PE'?'PUT':'—')+' · '+(p?.mark_stale?'Held · stale mark':p?'Held':'Estimate')+' · '+(a.qty??'—')+' units':'';

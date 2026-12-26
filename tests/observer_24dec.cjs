@@ -24,7 +24,7 @@ test('the quick rounding is the number toFixed gives, in every file that has it'
   for(let i=0;i<60000;i++){const m=10**Math.floor(rnd()*10-4);values.push((rnd()-.5)*m,Math.round((rnd()-.5)*2e5)/2000);}
   for(const file of ['model','levels','stocks']){
     const js=fs.readFileSync(path.join(apex,'static','insight-'+file+'.js'),'utf8');
-    const text=/const P10=[\s\S]*?\n {2}\};\n/.exec(js);assert.ok(text,file);
+    const text=/const P10=[\s\S]*?\n {2}\};\r?\n/.exec(js);assert.ok(text,file);
     const near=new Function(text[0]+'return near;')();
     for(const x of values)for(const d of [1,2,3,4]){
       const want=Number(x.toFixed(d)),got=near(x,d);

@@ -101,7 +101,16 @@
     const h=s.now.slice(11,19);
     const stage=h>='15:00:00'?'Frozen at 15:00':h<'09:15:00'?'Starts after 09:15':
       s.feed==='DONE'||s.phase==='CLOSED'?'Session closed':paused?'Paused':'Today';
-    const mark=[stage,!!use,r?.first,r?.high.at,r?.low.at,r?.high.value,r?.low.value,
+    // A saved record must not look like continuous monitoring after a restart.
+    // Clock offset is a diagnostic, never permission to accept an unseen price.
+    const ahead=s.mode==='live'&&Number.isFinite(s.health?.lag_s)&&s.health.lag_s< -1 &&
+      Number.isFinite(s.fut_trade_stamp_s)&&s.fut_trade_stamp_s>t;
+    const active=h>='09:15:00'&&h<'15:00:00'&&s.phase!=='CLOSED'&&s.feed!=='DONE';
+    const issue=!active?'':s.blackout?.on?'Data guard paused · waiting for fresh inputs':
+      ahead?'Exchange timestamps ahead · check Windows clock sync. Some prices may be withheld.':
+      paused?'Monitoring paused · records retained':
+      r&&t-r.last>5?'No new measured S/R score in over 5 seconds · showing earlier records':'';
+    const mark=[stage,issue,!!use,r?.first,r?.high.at,r?.low.at,r?.high.value,r?.low.value,
       Math.floor(r?.last||0)].join('/');
     if(srShown===mark)return;
     srShown=mark;
@@ -110,6 +119,7 @@
     const cell=(label,n)=>`<span><small>${label}</small><strong>${n}</strong></span>`;
     const row=(name,p)=>`<div class="sr-event">${cell(name,tag(p.value))}${cell('Time · IST',esc(p.clock))}${cell('Nifty spot',srPrice(p.spot))}${cell('Futures',srPrice(p.fut))}</div>`;
     set(target,`<div class="sr-head"><strong>Support &amp; resistance · daily high and low</strong><span>${stage} · ${span}</span></div>`+
+      (issue?'<div class="sr-key"><strong class="ins-need">'+esc(issue)+'</strong></div>':'')+
       (r?`<div class="sr-events">${row('Highest',r.high)}${row('Lowest',r.low)}</div>`+
         '<div class="sr-key">Nifty direction · + bullish, − bearish · first occurrence · after 09:15 and before 15:00 IST</div>':
         `<div class="sr-key">${h>='15:00:00'?'No eligible readings recorded':'Waiting for the first tested level'} · only observed scores count</div>`));
@@ -122,10 +132,17 @@
     const range=show&&Number.isFinite(a.directionLo)?'Range '+sig(a.directionLo)+' to '+sig(a.directionHi):'Waiting for coverage';
     const depth=a.exitVerdict, exit=depth==='top'?'Top bid covers all':depth==='sweep'?'Full depth shown':depth==='short'?'Depth short':'Full depth unknown';
     const verdict=a.score!=null?a.grade:'Withheld';
+    const v=a.support;
+    const note=a.score==null?(a.coverage<75?'Needs 75 covered':!a.rows?.[2]?.quality?'Waiting for queue':'Check quote, flow and size'):
+      verdict==='Mixed'&&v?(!v.clear?'Votes disagree':v.without<35&&v.driver?'Depends on '+v.driver:'Missing evidence matters'):
+      a.counter?'Chart conflicts':a.pending?'Setup pending':'';
     set(target,field('Direction · '+a.strike+' '+a.side,model.directionWord(a)+(show?'  '+sig(a.net):''),range,
       a.direction==='for'?'plus':a.direction==='against'?'minus':'quiet')+
-      field('Evidence',number(a.coverage)+' of 100','Strict grade · '+verdict)+
-      field('AVWAP setup',model.setupWord(a),a.pending?'Exact pair unconfirmed':'Pair and basket aligned',a.pending?'quiet':a.rows[0].confirmation===-1?'minus':'plus')+
+      field('Evidence',a.gradeVersion===2?verdict:number(a.coverage)+' of 100',
+        a.gradeVersion===2?number(a.coverage)+' of 100 covered'+(note?' · '+note:''):'Strict grade · '+verdict,
+        verdict==='Well supported'?'plus':verdict==='Poorly supported'?'minus':'quiet')+
+      field('AVWAP setup',model.setupWord(a),a.pending?'Exact pair unconfirmed':a.counter?'Opposes the evidence':'Pair and basket aligned',
+        a.counter?'need':a.pending?'quiet':a.rows[0].confirmation===-1?'minus':'plus')+
       field('Exit depth',exit,d[2].text.replace(/^Exit · /,''),d[2].tone));
   }
   function labels(v,kept) {
@@ -468,6 +485,7 @@
   // Old tab journals also contain the six weighted contributions. Only use
   // the frozen values, never the current balance or the trade result.
   function journalWord(e) {
+    if(e.gradeVersion===2)return e.grade+(e.pending?' · setup pending':e.counter?' · setup opposes':'');
     const x=model.recordedDirection?.(e);
     return x && e.grade==='Mixed'?model.directionWord(x)+' · strict grade Mixed':model.gradeWord(e.grade);
   }
@@ -639,6 +657,12 @@
     set(el('insLedgerBody'),ledger(model.split(a.rows),a.score));
   }
   function entryVerdict(e){
+    if(e.gradeVersion===2&&e.score!=null){
+      const reason=e.grade==='Well supported'?'Evidence favoured the option at entry.':
+        e.grade==='Poorly supported'?'Evidence opposed the option at entry.':'The evidence was mixed at entry.';
+      return reason+(e.counter?' The chart setup opposed the balance.':e.pending?' The exact chart setup was unconfirmed.':'')+
+        ' The outcome does not revise this assessment.';
+    }
     const x=e.levelRoom&&model.recordedDirection?.(e);
     if(x && (e.grade==='Mixed'||e.score==null) && (x.direction==='for'||x.direction==='against'))
       return (x.direction==='for'?'Evidence favoured this option':'Evidence opposed this option')+
@@ -800,7 +824,7 @@
     const balance=`<div class="ins-balance" aria-hidden="true"><i style="width:${a.n/2}%"></i><i style="width:${a.p/2}%"></i></div>`;
     const atEntry=state.pos?(e?`<div class="ins-diff">Pre-trigger · ${entryReading(e)} · ${esc(e.clock)} · ${e.score!=null && a.score!=null?`Change ${sig(a.score-e.score)} pts`:'Change unavailable'}${changes(a,e)}</div>`:
       '<div class="ins-diff">Entry evidence unavailable · Current readings only</div>'):'';
-    const result=a.score!=null ? `${tag(a.score)} <strong>Strict grade · ${esc(a.grade)}</strong>` :
+    const result=a.score!=null ? `${tag(a.score)} ${a.gradeVersion===2?'Evidence':'Strict grade'} · <strong>${esc(a.grade)}</strong>` :
       a.coverage>=thin ? `<b class="ins-partial">${sig(a.net)}</b><strong>Points so far · no score yet</strong>` :
       a.coverage>0 ? `<strong>Too little evidence · ${sig(a.net)} on ${number(a.coverage)} of 100 points</strong>` : '<strong>Awaiting inputs</strong>';
     let three='';
@@ -813,7 +837,11 @@
     const bits=model.gradeChecks?.(a)||0;
     const missing=['coverage below 75','quote or quantity unverified','queue unavailable','chart setup pending',
       'chart opposes the score','conflicting votes','three-to-one test failed','strict range overlaps the −35 to +35 band'];
-    const reasons=bits?'<div class="ins-meta">Strict grade checks · '+missing.filter((_,i)=>bits&(1<<i)).join(' · ')+'</div>':'';
+    const reasons=a.gradeVersion===2?
+      '<div class="ins-meta">'+esc(model.supportText(a) || missing.slice(0,3).filter((_,i)=>bits&(1<<i)).join(' · '))+
+      '</div><details class="ins-meta"><summary>Original strict check · '+esc(a.strictGrade)+'</summary>'+
+      (bits?missing.filter((_,i)=>bits&(1<<i)).join(' · '):'All checks passed')+'</details>':
+      bits?'<div class="ins-meta">Strict grade checks · '+missing.filter((_,i)=>bits&(1<<i)).join(' · ')+'</div>':'';
     const roster=!state.pos && window.ApexPeers?.flatStatus?.(state);
     // docs/183 H-01: the plan is said only when the engine published one.
     const plans={premium:'premium exit plan',structure:'expiry structure exit plan',source:'source book’s exit rules'};

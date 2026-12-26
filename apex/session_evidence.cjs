@@ -403,7 +403,8 @@ function main(dir,live,suffix='',timers=null) {
       try{kept=record.row(s,f,analysis,b,sec);}catch(e){recordFault(e);}
       const proof=r=>{
       const sr=r.rows[4], f=sr.facts;
-      return {v:1,range:[r.directionLo,r.directionHi],direction:r.direction,
+      return {v:1,gradeVersion:r.gradeVersion,strictGrade:r.strictGrade,support:r.support,
+        range:[r.directionLo,r.directionHi],direction:r.direction,
         checks:win.ApexEvidence.gradeChecks(r),overlap:r.rows.map(v=>v.overlap),
         ratio:Math.max(r.p,r.n)-3*(Math.min(r.p,r.n)+100-r.coverage),
         confirmation:r.rows[0].confirmation??null,counter:r.counter,
@@ -417,7 +418,9 @@ function main(dir,live,suffix='',timers=null) {
         recorder:{state:s.health?.rec_state,backlog:s.health?.rec_backlog,dropped:s.health?.rec_dropped,
           packetErrors:s.health?.packet_errors},
         contract:[a.strike,a.side,a.qty],trade:s.pos?[s.pos.key,s.pos.t_in,s.pos.trigger_t,s.pos.src]:null,
-        reading:[a.net,a.coverage,a.score,a.grade,a.essential,a.pending],detail,votes,dials:three,
+        quoteClock:{lag:s.health?.lag_s??null,receivedAge:s.fut_age??null,print:s.fut_trade_stamp_s??null,
+          printAge:s.fut_trade_age_s??null,guard:s.blackout?.on===true,feed:s.feed??null},
+        gradeVersion:a.gradeVersion,reading:[a.net,a.coverage,a.score,a.grade,a.essential,a.pending],detail,votes,dials:three,
         peers:a.context?.peers,
         other:!s.pos && f.other ? {contract:[f.other.strike,f.other.side,f.other.qty],
           reading:[f.other.net,f.other.coverage,f.other.score,f.other.grade,f.other.essential,f.other.pending],
@@ -607,7 +610,7 @@ function recorder(win,panelWhy=()=>({})){
     const h=(s.heroes||[]).find(r=>r?.rr===a.side&&r.strike===a.strike);
     return {schema:VECTOR_SCHEMA,at:s.published_s,delivered:near(m.received),sequence:m.sequence,holding:!!s.pos,
       contract:[a.strike,a.side],call:{version:E().CALL.version,sw:E().turned(),total:near(c.total,1),n:c.n,of:c.of,state:c.bucket},readings:out,
-      six:{net:near(a.net),coverage:near(a.coverage,1),score:near(a.score),grade:a.grade??null,essential:a.essential===true,pending:a.pending===true,
+      six:{net:near(a.net),coverage:near(a.coverage,1),score:near(a.score),grade:a.grade??null,gradeVersion:a.gradeVersion,strictGrade:a.strictGrade,essential:a.essential===true,pending:a.pending===true,
         rows:a.rows.map(r=>[r.id,r.budget,near(r.quality,4),r.quality?near(r.points):null,r.quality?null:String(r.reason||'').slice(0,110)])},
       size:{qty:a.qty??null,topBid:a.bidQty??null,test:a.sizeBasis??null,exit:a.exitVerdict??null},
       quote:h?{bid:h.bid??null,ask:h.ask??null,age:near(h.age_s),depthAge:near(h.depth_age_s)}:null,

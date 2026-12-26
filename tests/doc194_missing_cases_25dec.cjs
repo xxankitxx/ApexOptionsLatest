@@ -21,10 +21,11 @@ const model=(name,to)=>{
 };
 const six=x=>Object.fromEntries(['anchor','stocks','flow','position','structure','sellers'].map(id=>[id,{value:x,quality:1,detail:id,pending:false}]));
 
-test('7 the AVWAP wait and the six-row grade: held back with ANCHOR_BLOCKS_GRADE true, judged on the points with false',()=>{
+test('7 AVWAP blocks strict confirmation while evidence is graded separately',()=>{
   const now=model('ANCHOR_BLOCKS_GRADE',true),off=model('ANCHOR_BLOCKS_GRADE',false);
   const a=now.assess(six(50),true,true),b=off.assess(six(50),true,true);
-  assert.deepEqual([a.grade,b.grade],['Mixed','Well supported']);assert.deepEqual([a.net,a.coverage],[b.net,b.coverage]);
+  assert.deepEqual([a.strictGrade,b.strictGrade],['Mixed','Well supported']);assert.deepEqual([a.net,a.coverage],[b.net,b.coverage]);
+  assert.deepEqual([a.grade,b.grade],['Well supported','Well supported']);assert.equal(a.pending,true);
   assert.equal(off.assess(six(-50),true,true).grade,'Poorly supported');assert.equal(now.assess(six(50),true,false).grade,'Well supported');
   assert.equal(model().SWITCH.ANCHOR_BLOCKS_GRADE,true);          // as it stands until the owner says otherwise
 });

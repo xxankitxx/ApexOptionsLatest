@@ -4,11 +4,13 @@ A standalone Nifty options dashboard for **live market data and paper trading**.
 
 ## Snapshot of 26 December 2026
 
-[Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
+[Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
 
 This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. Historical raw feeds, private profiles, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the local session command below to configure credentials.
 
 ## Start on Windows
+
+Use a synchronized Windows clock and connect mains power. The lead, three trials and five comparison books are included. Keep the terminal open during the session. The optional trained Forecast Lab layer is disabled in this snapshot. Its historical model used a different scikit-learn release. The current startup path uses the saved state.
 
 Use **64-bit Python 3.13** with the Windows `py` launcher. Clone or extract the **whole repository** into a short, writable folder. Keep the supplied `data` directory alongside `apex`. The accounts use the saved learning state, rules, probability model and prior-session summaries. Install **Node.js 20 or later** on PATH for the session observer. No separate research process, replay or raw tick archive is required to launch.
 
@@ -27,7 +29,7 @@ Setup creates a project-local `.venv`, installs the versions tested on Windows f
 .\ApexOptions.cmd start
 ```
 
-1. Complete Breeze login in the browser. Paste the new session value or the redirect URL into the hidden prompt in PowerShell. The default profile is `secrets\breeze.json`. No `p2` profile is needed. On the first run, enter your own Breeze API key and secret at the hidden prompts. The profile stays local and is ignored by Git.
+1. On the first run, enter your Breeze API key and secret at the hidden prompts. Complete login in the browser and paste the new session value or redirect URL into PowerShell. The default profile is `secrets\breeze.json`. It stays local and is ignored by Git.
 2. `start` runs the online preflight. It starts the app only if preflight succeeds. To check connectivity without launching use `.\ApexOptions.cmd preflight`. If you get **NO-GO**, read the failed line. An expired session requires a new login. A busy port can mean the app is already open.
 3. Check [the local dashboard](http://127.0.0.1:8780/) for fresh data, the configured paper accounts and the actual symbol coverage. The independent stock candle feed can be unavailable even when index quotes work. Forecast Lab starts alongside the engine. Use Ctrl+C to stop and wait for the final save message.
 

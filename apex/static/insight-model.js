@@ -89,6 +89,12 @@
     const counter=rows[0].quality>0 && raw.anchor?.confirmation*(p-n)<0;
     const a=verdict(p,n,coverage,essential,rows[2].quality>0,pending,counter);
     // Keep the original worst-case grade for comparison and the research selector.
+    a.strictGrade=a.grade;
+    a.gradeVersion=2;
+    const support=gradeSupport(rows[0].points,rows[1].points,rows[2].points,rows[3].points,
+      rows[4].points,rows[5].points,15*rows[4].quality,a.coverage,a.score!==null);
+    a.grade=support.grade;
+    a.support=support;
     // Direction is a separate statement about current evidence. Never feed it back
     // as an extra vote or use the sequence or exit depth as directional evidence.
     const r=rows[4], gap=r.budget*(1-r.quality);
@@ -100,6 +106,47 @@
     return a;
   }
 
+  // Evidence grade v2. Six signed net votes, each counted once. No future prices,
+  // P&L, probabilities, peer books or candle states enter this calculation.
+  // Use identical arithmetic on archived and current rows. Within-factor offsets
+  // are already netted. The original split still drives the strict benchmark.
+  const sources=['charts','stocks','queue','positioning'];
+  function gradeSupport(a,b,c,d,e,f,coveredSR,covered,qualified){
+    const net=a+b+c+d+e+f, side=net<0?-1:1, magnitude=Math.abs(net);
+    const mass=Math.abs(a)+Math.abs(b)+Math.abs(c)+Math.abs(d)+Math.abs(e)+Math.abs(f);
+    const votesFor=(mass+magnitude)/2,votesAgainst=(mass-magnitude)/2;
+    // Charts share prices. OI and seller pressure can share positioning inputs.
+    // Remove a whole family, including its opposing votes, in one stress test.
+    const charts=side*(a+e),stocks=side*b,queue=side*c,positioning=side*(d+f);
+    const top=Math.max(charts,stocks,queue,positioning);
+    const driver=top<=0?null:sources[top===charts?0:top===stocks?1:top===queue?2:3];
+    const gap=Math.max(0,15-coveredSR);
+    // Each S/R half can spend at most 7.5. Use the largest physically
+    // possible adverse remainder even when a finer live split is known.
+    // Malformed older factors must never imply a narrower gap.
+    const room=Math.abs(e)<=7.5+1e-9 ? Math.min(gap,Math.max(0,7.5+Math.min(0,side*e))) : gap;
+    const missing=Math.max(0,100-covered-gap)+room;
+    // The denominator cannot shrink below the largest single family's
+    // 30-point budget. Several near-zero votes cannot earn a strong grade.
+    const without=100*(magnitude-top)/Math.max(30,mass);
+    const adverse=100*(magnitude-missing)/Math.max(30,mass+missing);
+    const clear= votesFor-3*votesAgainst>1e-9;
+    const grade=!qualified?'Insufficient evidence':
+      !clear||without<35||adverse<35?'Mixed':net>0?'Well supported':'Poorly supported';
+    return {grade,driver,without,adverse,clear,missing};
+  }
+  function supportText(x){
+    if(!x||x.gradeVersion!==2||x.score==null||!x.support)return '';
+    const v=x.support;
+    const why=[];
+    if(!v.clear)why.push('opposing factor votes are too large for a clear 3 to 1 majority');
+    if(v.without<35)why.push(v.driver?'too dependent on '+v.driver:'no dominant side');
+    if(v.adverse<35)why.push('too little margin for missing evidence');
+    const pct=x=>x<35 && x>34.95?'just under 35%':near(x,1)+'%';
+    return (why.length?'Mixed because '+why.join(' and ')+'. ':'Evidence survives both checks. ')+
+      'Margin without '+(v.driver||'the leading source')+' '+pct(v.without)+
+      ', with missing evidence against it '+pct(v.adverse)+'. Each needs 35%.';
+  }
   // Resolve a restored entry by the same unrounded arithmetic as the live display.
   function verdict(p,n,coverage,essential,queue,pending,counter) {
     coverage=Math.min(100,coverage);
@@ -382,7 +429,8 @@
       out.push(directionWord(a)+'. Allowing for the two sides of each level, the range is '+sig(a.directionLo)+' to '+sig(a.directionHi)+'. '+sentence(setupWord(a)));
     const [, , exit]=dials(a);
     out.push(exit.text.replace(/^Exit · /,'').replace(/^./,x=>x.toUpperCase())+' at this instant.');
-    out.push(a.score==null ? 'The panel cannot establish a directional grade.' : 'Strict grade · '+a.grade+'.');
+    out.push(a.score==null ? 'The panel cannot establish a directional grade.' :
+      a.gradeVersion===2?'Evidence grade · '+a.grade+'. '+supportText(a):'Strict grade · '+a.grade+'.');
     if(c.held) out.push((c.controller ? 'The exit is managed under '+c.controller.text :
         'The exit controller is not published for this trade')+
       (c.exitPending ? ' · an exit is pending'+(c.exitPending.unverified?' (time not verified)':'')+(c.exitPending.clock?' since '+c.exitPending.clock:'')+
@@ -449,11 +497,11 @@
         gaps.slice(0,2).map(([k,n])=>k+' ('+Number(n.toFixed(2))+' pts missing)').join(' and ')+'.');
     }
     if(a.counter) parts.push('The selected pair’s sequence points against the combined readings.');
-    else if (score != null && grade==='Mixed' && !pending && !contested) parts.push(
+    else if (a.gradeVersion!==2 && score != null && grade==='Mixed' && !pending && !contested) parts.push(
       !a.robust?'The stronger side must exceed three times the sum of opposition and missing weight. At 75 covered points even a unanimous vote cannot clear this test.':
       'The uncertainty interval still reaches inside the ±35 point decision boundary.');
-    if (grade==='Well supported') parts.push('The evidence still favours this purchase after allowing for missing inputs.');
-    if (grade==='Poorly supported') parts.push('Opposition outweighs support even after allowing for missing inputs.');
+    if (grade==='Well supported') parts.push('The six factors favour this option. This does not confirm entry timing.');
+    if (grade==='Poorly supported') parts.push('The six factors oppose this option. This is not an exit instruction.');
     // docs/183 H-03: a compact observer reading says what it lacks.
     const lead=a.detailMissing ? 'Session observer reading of this strike. Its six points and grade come from the observer’s own history. '+
       'The detail tables and the holding paragraph are not carried for a strike the observer was not following.' : brief(a);
@@ -854,7 +902,14 @@
        row.levelRoom.every(x=>x===null)) && !recordedDirection(row))return false;
     const [p,n,coverage]=row.split.reduce(([p,n,c],[x,y,z])=>[p+x,n+y,c+z],[0,0,0]);
     const result=verdict(p,n,coverage,row.essential,row.split[2][2]>0,row.pending,row.counter);
-    return result.grade===row.grade && (row.score===null ? result.score===null :
+    let grade=result.grade;
+    if(row.gradeVersion!==undefined || row.strictGrade!==undefined){
+      if(row.gradeVersion!==2 || row.strictGrade!==result.grade)return false;
+      const z=row.factors;
+      grade=gradeSupport(z[0]??0,z[1]??0,z[2]??0,z[3]??0,z[4]??0,z[5]??0,
+        row.split[4][2],result.coverage,result.score!==null).grade;
+    }
+    return grade===row.grade && (row.score===null ? result.score===null :
       valid(row.score)&&valid(result.score)&&Math.abs(row.score-result.score)<1e-8);
   }
   function create() {
@@ -926,7 +981,7 @@
     const FILL_LAG=2, EVENT_AGE=5, SEEN=120, PARK_S=900;
     function shot(r,s,sequence,worker) {
       return {at:r.at,clock:r.clock,sequence,worker,split:split(r.rows),net:r.net,lo:r.lo??null,hi:r.hi??null,coverage:r.coverage,levelRoom:[r.rows[4].remainingFor??null,r.rows[4].remainingAgainst??null],score:r.score,grade:r.grade,
-        factors:r.rows.map(x=>x.quality?x.points:null),
+        gradeVersion:r.gradeVersion,strictGrade:r.strictGrade,factors:r.rows.map(x=>x.quality?x.points:null),
         quality:r.rows.map(x=>valid(x.quality)?Number(x.quality.toFixed(4)):0),
         why:r.rows.map(x=>x.quality?(x.scope||'').slice(0,48):(x.reason||'').slice(0,48)),
         qty:r.qty??null,bidQty:r.bidQty??null,essential:r.essential===true,
@@ -1087,7 +1142,7 @@
       const text=r.text??describe(r);
       const factors=r.rows.map(({points,quality})=>quality?points:null);
       if(record(id,{at,clock,score,grade,text,coverage,qty,factors,split:split(r.rows),lead:t-at,levelRoom:[r.rows[4].remainingFor??null,r.rows[4].remainingAgainst??null],
-        essential:r.essential,pending:r.pending,counter:r.counter,
+          gradeVersion:r.gradeVersion,strictGrade:r.strictGrade,essential:r.essential,pending:r.pending,counter:r.counter,
         capturedBy:window.evidenceObserver?'observer':'tab'}))persist(s);
     }
     function finish(s) {
@@ -1198,6 +1253,7 @@
            (x.factors[i]===null?q===0:Math.abs(x.factors[i])<=owners[i][2]*(q+.000051))))return false;
       if(x.split!==undefined)return balanced(x) &&
         x.split.every((v,i)=>Math.abs(v[2]/owners[i][2]-x.quality[i])<=.000051);
+      if(x.gradeVersion!==undefined||x.strictGrade!==undefined)return false;
       const qualified=x.coverage>=75 && x.essential===true && x.factors[2]!==null;
       return Math.abs(x.quality.reduce((n,q,i)=>n+q*owners[i][2],0)-x.coverage)<=.0051 &&
         // docs/186 B3: without a split the grade must still be possible for its net and coverage.
@@ -1226,7 +1282,7 @@
         // docs/186 B3: the extras of a restored record are checked too.
         const size=v=>v==null || Number.isSafeInteger(v) && v>=0 && v<=1e7;
         const sources=['pending exit','open position','closed trade','pressure signal','pressure eligibility'];
-        const sig6=x=>JSON.stringify([x.at,x.net,x.coverage,x.score??null,x.grade??null,x.factors,x.bidQty??null,x.qty??null,x.peers??null,x.decision_t,x.t_out,x.split,x.levelRoom]);
+        const sig6=x=>JSON.stringify([x.at,x.net,x.coverage,x.score??null,x.grade??null,x.gradeVersion,x.strictGrade,x.factors,x.bidQty??null,x.qty??null,x.peers??null,x.decision_t,x.t_out,x.split,x.levelRoom]);
         for(const kind of stageKinds) {
           const x=item[1][kind];
           if(!x || typeof x!=='object' || !['tab','observer'].includes(x.capturedBy)) continue;
@@ -1318,5 +1374,5 @@
     }
     return 'waiting for clean inputs';
   }
-  window.ApexEvidence={CALL,SWITCH,turned,gradeWord,directionWord,setupWord,gradeChecks,recordedDirection,callTotal,callShares,callDepth,callMoved,callState,callRecord,steady,steadyWord,saleLine,SALE,steadyKey,guardCause,create,assess,validLag,describe,dials,brief,context,peerView:peers,bookName,THIN,sig,pct,sideName,split,budgets:Object.freeze(owners.map(x=>x[2]))};
+  window.ApexEvidence={CALL,SWITCH,turned,gradeWord,supportText,directionWord,setupWord,gradeChecks,recordedDirection,callTotal,callShares,callDepth,callMoved,callState,callRecord,steady,steadyWord,saleLine,SALE,steadyKey,guardCause,create,assess,validLag,describe,dials,brief,context,peerView:peers,bookName,THIN,sig,pct,sideName,split,budgets:Object.freeze(owners.map(x=>x[2]))};
 })();

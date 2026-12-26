@@ -65,9 +65,13 @@ test('B3 a restored record without a split needs a grade its net and coverage al
   const s=close(),base=run(held(102),held(103.5),held(104),s).journal();
   const load=edit=>{const j=structuredClone(base);edit(j.stages[0][1]);const n=run();n.merge(s,j);return first(n);};
   assert.ok(load(()=>{}).fill);
-  assert.ok(load(st=>{delete st.fill.split;}).fill,'an honest record without a split still loads');
-  assert.equal(load(st=>{delete st.fill.split;st.fill.grade='Poorly supported';}).fill,undefined);
-  assert.equal(load(st=>{const f=st.fill;delete f.split;f.factors=f.factors.map(v=>v===null?null:-v);f.net=-f.net;f.score=-f.score;}).fill,undefined);
+  const legacy=f=>{f.grade=f.strictGrade;delete f.gradeVersion;delete f.strictGrade;delete f.split;};
+  assert.ok(load(st=>legacy(st.fill)).fill,'an honest legacy record without a split still loads');
+  assert.equal(load(st=>{legacy(st.fill);st.fill.grade='Poorly supported';}).fill,undefined);
+  assert.equal(load(st=>{const f=st.fill;legacy(f);f.factors=f.factors.map(v=>v===null?null:-v);f.net=-f.net;f.score=-f.score;}).fill,undefined);
+  assert.equal(load(st=>{delete st.fill.split;}).fill,undefined,'v2 requires its split');
+  assert.equal(load(st=>{st.fill.gradeVersion=99;}).fill,undefined);
+  assert.equal(load(st=>{st.fill.strictGrade='forged';}).fill,undefined);
 });
 test('B3 the extras of a restored record are checked',()=>{
   const s=close(),base=run(held(102),held(103.5),held(104),s).journal();

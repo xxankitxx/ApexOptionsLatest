@@ -12,7 +12,8 @@ const stats=()=>({N:0,well:0,poor:0,mixed:0,insufficient:0,pending:0,ready:0,max
 const labels={'Well supported':'well','Poorly supported':'poor','Mixed':'mixed','Insufficient evidence':'insufficient'};
 const out={module:hash(file),version:'Saved inputs only',data:{},groups:{},all:stats()};
 function count(s,b,lowA,highA,lowF,highF){
- s.N++;s[labels[b.grade]]++;s[b.pending?'pending':'ready']++;
+ // Doc 201 exposes the original grade separately. This audit always checks that original rule.
+ s.N++;s[labels[b.strictGrade??b.grade]]++;s[b.pending?'pending':'ready']++;
  s.maxLo=Math.max(s.maxLo,b.lo);s.minHi=Math.min(s.minHi,b.hi);
  if(!b.pending){s.bestReady=Math.max(s.bestReady??-1e4,b.net);s.worstReady=Math.min(s.worstReady??1e4,b.net);s.readyRaw35+=+(Math.abs(b.net)>=35);
  const net5=b.net-b.rows[4].points,rest=Math.max(0,85-b.coverage+15*b.rows[4].quality);
@@ -55,7 +56,7 @@ async function day(dd){
    const b=E.assess(raw,essential,pending);
    A.ok(Math.abs(net-b.net)<1e-8&&Math.abs(C-b.coverage)<1e-8);
    A.ok(score===null?b.score===null:Math.abs(b.score-score)<1e-8);
-   A.equal(grade,b.grade);r.matched++;if(i?x.otherProof:x.proof)r.withSplit++;
+   A.equal(grade,b.strictGrade??b.grade);r.matched++;if(i?x.otherProof:x.proof)r.withSplit++;
    A.equal(b.rows.length,u.detail.length);
    b.rows.forEach((w,j)=>{A.equal(w.budget,u.detail[j][0]);A.ok(Math.abs(w.points-(u.detail[j][3]??0))<1e-8)});
    A.ok(Math.abs(b.net-u.detail.reduce((n,v)=>n+(v[3]??0),0))<1e-8);
@@ -70,7 +71,7 @@ async function day(dd){
     const probe=E.assess({...raw,structure:{...raw.structure,...split}},essential,pending);
     A.ok(Math.abs(probe.directionLo-(b.net-m-a))<1e-8);
     A.ok(Math.abs(probe.directionHi-(b.net+m+gap-a))<1e-8);
-    A.equal(probe.grade,b.grade);
+    A.equal(probe.strictGrade??probe.grade,b.strictGrade??b.grade);
    }
    const group=x.trade?'held':'flat',masks=['total',group];
    if(score!=null)masks.push('numeric',group+'Numeric');

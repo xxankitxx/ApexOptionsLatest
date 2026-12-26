@@ -163,7 +163,14 @@
     }))return false;
     // Confirmation is held on the summary, not repeated on each row.
     if(x.counter && (!x.rows[0].quality || !x.net))return false;
-    const grade=x.counter && result.score!==null ? 'Mixed' : result.grade;
+    const strict=x.counter && result.score!==null ? 'Mixed' : result.strictGrade;
+    const grade=x.gradeVersion===2?result.grade:strict;
+    if(x.gradeVersion!==undefined || x.strictGrade!==undefined || x.support!==undefined){
+      const v=x.support,t=result.support;
+      if(x.gradeVersion!==2 || x.strictGrade!==strict || !t || !v || v.grade!==grade ||
+         v.driver!==t.driver || v.clear!==t.clear ||
+         !['without','adverse','missing'].every(k=>sameNumber(v[k],t[k])))return false;
+    }
     if(x.direction!==undefined && (x.direction!==result.direction ||
       !sameNumber(x.directionLo,result.directionLo) || !sameNumber(x.directionHi,result.directionHi)))return false;
     return x.grade===grade && x.contested===result.contested && x.robust===result.robust &&

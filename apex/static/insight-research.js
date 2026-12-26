@@ -391,7 +391,7 @@
         held.trigger_t!=null&&(!positive(held.trigger_t)||held.trigger_t>held.t_in)))
       return {k,why:'Holding identity or fill invalid'};
     const cand={k,q:a?.qty??null,coverage:price(a?.coverage),net:a?.coverage?price(a.net):null,
-      flow:price(a?.rows?.[2]?.value),grade:a?.score==null?null:a.grade,confirmed:a?.pending===false,
+      flow:price(a?.rows?.[2]?.value),grade:a?.score==null?null:(a.strictGrade??a.grade),confirmed:a?.pending===false,
       wing:price(a?.rows?.[5]?.value),rank:null,stress:stress.observed?.[ix]?stress.losses[ix]:null,
       offBand:h.offBand===true};
     const fail=why=>({...cand,why});
@@ -486,7 +486,7 @@
     if(held)return {...cand,why:'Held position'};
     if(cand.topQty<qty)return fail('Sweep available, top bid insufficient');
     if(a.score==null)return fail('Combined grade withheld');
-    if(!cand.confirmed || a.grade!=='Well supported')return fail('Confirmation or support incomplete');
+    if(!cand.confirmed || (a.strictGrade??a.grade)!=='Well supported')return fail('Confirmation or support incomplete');
     if(!positive(cand.adverse))return fail('No positive adverse-IV room');
     return {...cand,why:'Eligible for comparison'};
   }
