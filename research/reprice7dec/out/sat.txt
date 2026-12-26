@@ -1,0 +1,52 @@
+
+===== calls, all days =====
+  no reason, every 10th minute            n=1674  lost  40.4%  won  41.6%  30-min   +0.1%  best +10.4%  | halves won  42% of 834 /  41% of 840
+  went away 12+ and came back (panel now) n= 387  lost  42.6%  won  41.6%  30-min   -3.1%  best +10.7%  | halves won  45% of 190 /  38% of 197
+  SAT within 12 points, premium grew      n= 267  lost  41.9%  won  36.7%  30-min   -0.7%  best  +9.8%  | halves won  38% of 132 /  36% of 135
+     sat 5 to 14 minutes                  n= 260  lost  42.3%  won  36.9%  30-min   -0.6%  best  +9.9%  | halves won  38% of 130 /  35% of 130
+     sat 15 to 29 minutes                 n=   7  lost  28.6%  won  28.6%  30-min   -2.7%  best  +6.9%  | halves won   0% of 2 /  40% of 5
+     sat 30 to 60 minutes                 n=   0
+     stayed within 6 points              n=  56  lost  41.1%  won  37.5%  30-min   +4.6%  best  +9.8%  | halves won  33% of 27 /  41% of 29
+     moved 6 to 12 points                 n= 211  lost  42.2%  won  36.5%  30-min   -2.1%  best  +9.8%  | halves won  39% of 105 /  34% of 106
+     forward and volatility both up 2+    n=  24  lost  33.3%  won  45.8%  30-min   -8.5%  best +13.9%  | halves won  64% of 11 /  31% of 13
+     opposite option cheaper than fair    n= 227  lost  41.0%  won  37.0%  30-min   -1.5%  best  +8.9%  | halves won  39% of 109 /  35% of 118
+     opposite option dearer too           n=  40  lost  47.5%  won  35.0%  30-min   +3.6%  best +16.2%  | halves won  30% of 23 /  41% of 17
+
+===== calls, non-expiry days =====
+  no reason, every 10th minute            n=1315  lost  38.5%  won  38.6%  30-min   +1.5%  best  +8.3%  | halves won  40% of 654 /  37% of 661
+  went away 12+ and came back (panel now) n= 300  lost  40.7%  won  39.0%  30-min   +0.1%  best  +8.0%  | halves won  43% of 145 /  35% of 155
+  SAT within 12 points, premium grew      n= 202  lost  35.6%  won  36.1%  30-min   +0.0%  best  +6.7%  | halves won  39% of 96 /  34% of 106
+     sat 5 to 14 minutes                  n= 196  lost  36.2%  won  36.2%  30-min   -0.0%  best  +6.6%  | halves won  39% of 95 /  34% of 101
+     sat 15 to 29 minutes                 n=   6  lost  16.7%  won  33.3%  30-min   +0.9%  best  +6.9%  | halves won   0% of 1 /  40% of 5
+     sat 30 to 60 minutes                 n=   0
+     stayed within 6 points              n=  48  lost  33.3%  won  41.7%  30-min   +2.2%  best  +6.5%  | halves won  41% of 22 /  42% of 26
+     moved 6 to 12 points                 n= 154  lost  36.4%  won  34.4%  30-min   -0.7%  best  +6.8%  | halves won  38% of 74 /  31% of 80
+     forward and volatility both up 2+    n=  16  lost  25.0%  won  43.8%  30-min   +8.6%  best  +7.5%  | halves won  80% of 5 /  27% of 11
+     opposite option cheaper than fair    n= 181  lost  37.0%  won  35.4%  30-min   -0.3%  best  +6.4%  | halves won  37% of 86 /  34% of 95
+     opposite option dearer too           n=  21  lost  23.8%  won  42.9%  30-min   +2.5%  best  +9.0%  | halves won  50% of 10 /  36% of 11
+
+===== puts, all days =====
+  no reason, every 10th minute            n=1675  lost  48.1%  won  37.7%  30-min   -1.9%  best  +9.6%  | halves won  36% of 836 /  39% of 839
+  went away 12+ and came back (panel now) n= 323  lost  48.9%  won  39.3%  30-min   -2.3%  best  +9.8%  | halves won  36% of 160 /  42% of 163
+  SAT within 12 points, premium grew      n= 285  lost  51.2%  won  34.4%  30-min   -5.9%  best  +8.1%  | halves won  35% of 144 /  34% of 141
+     sat 5 to 14 minutes                  n= 274  lost  51.1%  won  34.7%  30-min   -5.6%  best  +8.2%  | halves won  35% of 139 /  35% of 135
+     sat 15 to 29 minutes                 n=  10  lost  60.0%  won  30.0%  30-min  -13.0%  best  +8.4%  | halves won  40% of 5 /  20% of 5
+     sat 30 to 60 minutes                 n=   1  lost   0.0%  won   0.0%  30-min   -1.3%  best  -0.6%  | halves won nan% of 0 /   0% of 1
+     stayed within 6 points              n=  56  lost  35.7%  won  37.5%  30-min   -7.4%  best  +9.6%  | halves won  35% of 34 /  41% of 22
+     moved 6 to 12 points                 n= 229  lost  55.0%  won  33.6%  30-min   -5.5%  best  +7.8%  | halves won  35% of 110 /  33% of 119
+     forward and volatility both up 2+    n=  18  lost  50.0%  won  16.7%  30-min  -11.6%  best  +4.3%  | halves won  20% of 10 /  12% of 8
+     opposite option cheaper than fair    n= 251  lost  50.6%  won  36.7%  30-min   -5.9%  best  +9.1%  | halves won  37% of 130 /  36% of 121
+     opposite option dearer too           n=  34  lost  55.9%  won  17.6%  30-min   -5.4%  best  +6.7%  | halves won  14% of 14 /  20% of 20
+
+===== puts, non-expiry days =====
+  no reason, every 10th minute            n=1315  lost  45.8%  won  36.0%  30-min   -2.0%  best  +7.9%  | halves won  34% of 654 /  38% of 661
+  went away 12+ and came back (panel now) n= 248  lost  48.8%  won  35.9%  30-min   -2.9%  best  +7.6%  | halves won  31% of 123 /  41% of 125
+  SAT within 12 points, premium grew      n= 215  lost  49.3%  won  31.6%  30-min   -4.2%  best  +6.0%  | halves won  32% of 104 /  32% of 111
+     sat 5 to 14 minutes                  n= 205  lost  49.3%  won  31.7%  30-min   -4.2%  best  +6.0%  | halves won  31% of 99 /  32% of 106
+     sat 15 to 29 minutes                 n=   9  lost  55.6%  won  33.3%  30-min   -5.3%  best  +9.0%  | halves won  40% of 5 /  25% of 4
+     sat 30 to 60 minutes                 n=   1  lost   0.0%  won   0.0%  30-min   -1.3%  best  -0.6%  | halves won nan% of 0 /   0% of 1
+     stayed within 6 points              n=  44  lost  27.3%  won  38.6%  30-min   -2.3%  best  +7.8%  | halves won  36% of 25 /  42% of 19
+     moved 6 to 12 points                 n= 171  lost  55.0%  won  29.8%  30-min   -4.7%  best  +5.6%  | halves won  30% of 79 /  29% of 92
+     forward and volatility both up 2+    n=  10  lost  40.0%  won   0.0%  30-min  -10.2%  best  +1.3%  | halves won   0% of 4 /   0% of 6
+     opposite option cheaper than fair    n= 189  lost  49.7%  won  33.3%  30-min   -4.0%  best  +5.9%  | halves won  33% of 96 /  33% of 93
+     opposite option dearer too           n=  26  lost  46.2%  won  19.2%  30-min   -5.9%  best  +6.5%  | halves won  12% of 8 /  22% of 18

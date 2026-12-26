@@ -1,0 +1,64 @@
+# ── never upload: credentials ───────────────────────────────────────────────
+data/token_cache.json
+**/token_cache.json
+.env
+/.venv/
+/venv/
+
+# ── too large for GitHub (100 MB per-file limit) ────────────────────────────
+data/ticks/
+*.jsonl.gz
+*.pkl
+*.npz
+
+# ── generated / noise ───────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.tmp
+logs/
+assets/*.mp3
+
+# 11 Nov: the Forecast Lab writes its live panel file here once a second
+apex/static/live/
+.pytest_cache/
+
+# 13 Nov (owner: "Don't push unnecessary stuff"): research scratch, derived tables, replay runs, locks, tool settings
+data/research/*/work/**
+data/research/*/*.parquet
+# 14 Nov (owner: "Yes, do all of that", docs/59 decision 12): the research CODE behind docs/57-59 is kept (no data)
+!data/research/14nov/work/*.py
+# downloaded broker history and its run logs (rebuildable with hist1s.py / hist_wx.py)
+data/research/hist1s/
+data/research/hist_wx/
+data/research/hist_wx_q*.txt
+data/research/hist_wx_queue.txt
+data/sim/2*/
+*.lock
+# 12 Dec (owner: "Yes, un-ignore it"): the project skills travel with the code; the rest of .claude stays on the laptop
+.claude/*
+!.claude/skills/
+
+# 10 Dec (owner: "anything which involves the taped data and the replays should not get unnecessarily committed
+# and can be gitignored"): replay runs stay on the laptop. Tapes are data/ticks/, already ignored above.
+# Files under data/replay that were committed before this date stay in the repository.
+data/replay/
+
+# Standalone snapshot. Credentials, captures and local runtime output stay private.
+/secrets/
+.env.*
+/data/evidence/
+/data/ticks/
+/data/paper/
+/data/token_cache.json
+/data/forecast_lab/collect/
+/data/forecast_lab/brains/
+/data/sim/
+/data/recovered/
+/graphify-out/
+/output/
+/tmp/
+node_modules/
+*.pid
+*.log
+*.pem
+*.pfx
