@@ -135,13 +135,13 @@
     const v=a.support;
     const note=a.score==null?(a.coverage<75?'Needs 75 covered':!a.rows?.[2]?.quality?'Waiting for queue':'Check quote, flow and size'):
       verdict==='Mixed'&&v?(!v.clear?'Votes disagree':v.without<35&&v.driver?'Depends on '+v.driver:'Missing evidence matters'):
-      a.counter?'Chart conflicts':a.pending?'Setup pending':'';
+      a.rows?.[0]?.setup?.state==='opposite'?'Opposite setup':a.counter?'Chart conflicts':a.pending?'Setup pending':'';
     set(target,field('Direction · '+a.strike+' '+a.side,model.directionWord(a)+(show?'  '+sig(a.net):''),range,
       a.direction==='for'?'plus':a.direction==='against'?'minus':'quiet')+
       field('Evidence',a.gradeVersion===2?verdict:number(a.coverage)+' of 100',
         a.gradeVersion===2?number(a.coverage)+' of 100 covered'+(note?' · '+note:''):'Strict grade · '+verdict,
         verdict==='Well supported'?'plus':verdict==='Poorly supported'?'minus':'quiet')+
-      field('AVWAP setup',model.setupWord(a),a.pending?'Exact pair unconfirmed':a.counter?'Opposes the evidence':'Pair and basket aligned',
+      field('AVWAP setup',model.setupWord(a),model.setupNote(a),
         a.counter?'need':a.pending?'quiet':a.rows[0].confirmation===-1?'minus':'plus')+
       field('Exit depth',exit,d[2].text.replace(/^Exit · /,''),d[2].tone));
   }

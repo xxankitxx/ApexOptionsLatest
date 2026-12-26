@@ -4,7 +4,7 @@ A standalone Nifty options dashboard for **live market data and paper trading**.
 
 ## Snapshot of 26 December 2026
 
-[Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
+[Doc 202, AVWAP confirmation audit](docs/202_AVWAP_CONFIRMATION_AUDIT_26DEC.md) · [Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
 
 This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. Historical raw feeds, private profiles, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the local session command below to configure credentials.
 

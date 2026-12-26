@@ -408,6 +408,7 @@ function main(dir,live,suffix='',timers=null) {
         checks:win.ApexEvidence.gradeChecks(r),overlap:r.rows.map(v=>v.overlap),
         ratio:Math.max(r.p,r.n)-3*(Math.min(r.p,r.n)+100-r.coverage),
         confirmation:r.rows[0].confirmation??null,counter:r.counter,
+        avwap:r.rows[0].setup??{v:1,state:'unavailable',qualified:false,why:r.rows[0].reason?.slice(0,100)},
         level:[sr.remainingFor??null,sr.remainingAgainst??null],gaps:f?.gaps,continuity:f?.continuity,
         exit:r.exitVerdict??null};
     };

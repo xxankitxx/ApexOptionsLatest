@@ -706,8 +706,7 @@
     // docs/186 D4: for the first 4 s of a minute the packet may still be the last minute's.
     const through=m.swings?.through, endT=clock(through), live=through===s.now.slice(11,16)||
       (Number(s.now.slice(-2))<=4&&endT+60===clock(s.now.slice(11,16)));
-    // A producer that sends the day history is judged by the rolling rule
-    // alone. The clock-aligned 45-bar rule remains only for older packets.
+    // Day-history packets use ordered chart candles. Rolling runs are context.
     const modern=!!a.swings?.days;
     // A strike outside the first frame's focus is read from the same packet.
     const ondemand=new Map();
@@ -746,8 +745,11 @@
       // A swing line whose own rounding bound reaches the price is 'at' it.
       const usable=p=>!p ? undefined : valid(p.err) && Math.abs(px-p.line)<=p.err ? px : p.line;
       const reading=exposure(px,location,[usable(swing?.high),usable(swing?.low)],.5,rr===side?1:-1);
-      reading.prior=lines[1];
-      reading.today=lines[0];
+      const exact=a.exactLines?.[key];
+      const line=i=>px===lines[i] && Array.isArray(exact) && valid(exact[i]) &&
+        Math.abs(exact[i]-lines[i])<=.0050000001 ? exact[i] : lines[i];
+      reading.prior=line(1);
+      reading.today=line(0);
       reading.common=common;
       reading.stage=swing?.stages||null;
       const raw=a.swings?.rows?.[key];
@@ -791,10 +793,18 @@
       // stale, off-grid or not-yet-complete bar gets no chart confirmation.
       const c=b.c5, at=clock(c?.t), lag=endT-at;
       const count=(v,n)=>Number.isInteger(v)&&v>=45*n&&v<=60*n;
-      const g=c && Number.isFinite(at) && at>=OPEN+300 && (at-OPEN)%300===0 &&
+      let g=c && Number.isFinite(at) && at>=OPEN+300 && (at-OPEN)%300===0 &&
         lag>=0 && lag<=300 && b.span>=5+lag/60 && b.span<=60 &&
         ['today','prior'].includes(c.ref) && typeof c.held==='boolean' && count(c.looks,5) &&
-        (c.follow===null ? c.one===null : lag>=60 && typeof c.follow==='boolean' && count(c.one,1)) ? c : null;
+         (c.follow===null ? c.one===null : lag>=60 && typeof c.follow==='boolean' && count(c.one,1)) ? c : null;
+      // A prior-line bounce is preferred, but another independently completed
+      // test on this exact chart candle can still be live after that line breaks.
+      const alt=b.c5_alt;
+      const holding=ref=>valid(lineOf(ref)) && buy.px-lineOf(ref)>1e-9;
+      if(g && alt && g.held && g.follow===true && !holding(g.ref) &&
+         alt.t===g.t && alt.ref===(g.ref==='prior'?'today':'prior') &&
+         alt.looks===g.looks && alt.one===g.one && alt.held===true && alt.follow===true &&
+         holding(alt.ref))g=alt;
       const from=g ? at-300 : null, since=clock(o.since);
       const runOK=Number.isInteger(o.run) && o.run>=15 && o.run<=o.span && o.span<=60 &&
         since>=OPEN && endT-since===o.run*60 && o.chart===true;
@@ -803,21 +813,36 @@
         c[1]>=15*c[2] && c[1]<=14*60+c[2]).sort((x,y)=>clock(y[0])-clock(x[0]));
       // A later close can never validate an earlier bounce.
       const before=g ? closed.find(c=>clock(c[0])<=from) : null;
+      out.latest15=closed[0]?.[0]??null;
       out.k15=before||(g?null:closed[0])||null;
       out.c15=out.k15?true:null;
       if(g){out.k5=g;out.c5=true;out.c1=typeof g.follow==='boolean'?g.follow:null;out.line=lineOf(g.ref);}
       else if(b.c5===false) out.c5=false;
       if(before && g.follow===true && g.held) {
-        if(valid(out.line) && buy.px>out.line && valid(sell.prior) && sell.px<sell.prior){
+        if(valid(buy.prior) && holding(g.ref) && valid(sell.prior) && sell.prior-sell.px>1e-9){
           Object.assign(out,{ok:true,state:'chart',invalid:null});
           return out;
         }
         if(!out.roll){out.ok=false;out.state='invalid';out.invalid=out.invalid||'prices have left the setup since the '+g.t+' chart bounce';}
       }
       if(out.roll){out.ok=null;out.state='early';}
+      // A failed *rolling* bounce must not invalidate a later chart candle.
+      // Retain the rolling evidence separately and never award a chart point here.
+      if(out.invalid && closed.length && (!before || g.follow===null)){
+        out.rollingInvalid=out.invalid;
+        out.invalid=null;
+        out.state=out.roll?'early':'wait';
+      }
+      if(before && (g.follow===false || !g.held)){
+        out.invalid=g.follow===false?'no 1m follow-through after the '+g.t+' bounce':
+          'the bounce lost its line after '+g.t;
+        if(!out.roll)out.state='invalid';
+      }
       // What the chart rule is still waiting for, in order.
       const next=OPEN+Math.ceil((since-OPEN)/900)*900+900;
-      out.wait=!closed.length ? (out.run>0 && Number.isFinite(next) ? 'chart candle closes '+hhmm(next) :
+      out.unverified15=!closed.length && out.run>0 && (!Number.isFinite(next)||next<=endT);
+      out.wait=!closed.length ? (out.unverified15?'a verified 15m chart candle with traded volume':
+          out.run>0 && Number.isFinite(next) ? 'chart candle closes '+hhmm(next) :
           'a 15m chart candle wholly under the line') :
         !g ? 'a 5m chart candle bounce after the '+closed[0][0]+' close' :
         !before ? 'a 5m chart bounce starting at or after '+closed[closed.length-1][0] :
@@ -1040,8 +1065,8 @@
     // same setup() result. pass, fail, wait (its turn or its time has not come), blind (not seen).
     function steps(r) {
       const x=r?.fwd, b=r?.own?.stage, o=r?.opp?.stage, seen=!!x&&!!b&&!!o&&live&&valid(r.own.prior)&&valid(r.opp.prior);
-      const first=!seen||x.run===null?'blind':x.tilt?'fail':x.k15?'pass':x.run>0?'wait':'fail';
-      const five=!seen?'blind':first!=='pass'||!x.k5?'wait':x.k5.held&&x.c1!==false?'pass':'fail';
+      const first=!seen||x.run===null?'blind':x.tilt?'fail':x.latest15?'pass':x.run>0?'wait':'fail';
+      const five=!seen?'blind':first!=='pass'||!x.k15||!x.k5?'wait':x.k5.held&&x.c1!==false?'pass':'fail';
       const one=!seen?'blind':five==='fail'?'fail':five!=='pass'||x.c1===null?'wait':x.state==='chart'?'pass':'fail';
       return [['15m '+(opposite==='PE'?'put':'call')+' below',first],
         ['Futures',!future?'blind':future.points>0?'pass':future.points<0?'fail':'wait'],
@@ -1078,6 +1103,40 @@
         !!(outside && r && (has(r.ce,'CE',r.call)||has(r.pe,'PE',r.put)));
     }
     let anyCarried=null;
+    // The pair can be complete in either direction. Only a positive chart
+    // sequence WITH wider agreement confirms the option being considered.
+    // Log both directions at observation time, including the flat second leg.
+    function setupProof(r,pending){
+      if(!modern || !r)return null;
+      const x=r.fwd, b=r.own?.stage, o=r.opp?.stage;
+      const seq=r.sequence, sign=seq===-1?-1:1;
+      const state=!r.own||!r.opp?'missing_price':
+        !valid(r.own.prior)||!valid(r.opp.prior)?'missing_anchor':
+        !live||!b||!o||!Number.isInteger(o.run)?'missing_history':
+        x.tilt?'both_below':
+        seq&&!future?'missing_futures':
+        seq&&future.points*sign<=0?'futures_disagree':
+        seq&&optionNet*sign<=0?'basket_disagree':
+        seq===1&&!pending?'confirmed':seq===-1&&!pending?'opposite':
+        o.quiet?'quiet_15':x.unverified15?'unverified_15':
+        !x.latest15?(x.gap?'history_gap':x.run?'forming_15':'need_15'):
+        !x.k5&&Math.floor(endT/300)*300>=clock(x.latest15)+300&&b.span<5+(endT%300)/60?'missing_5':
+        !x.k15||!x.k5?'need_5':
+        x.c1===null?(endT>clock(x.k5.t)?'missing_1':'forming_1'):x.c1===false?'failed_1':
+        !x.k5.held?'lost_5':'price_left';
+      const miss=b?.miss5;
+      const lastMiss=state==='need_5'&&Array.isArray(miss)&&miss.length===3&&
+        clock(miss[0])>=clock(x.latest15)+300&&clock(miss[0])<=endT?miss:null;
+      return {v:1,state,qualified:state==='confirmed',ce:r.ce,pe:r.pe,through,seq,
+        fut:future?near(future.points,3):null,basket:near(optionNet,3),
+        under:x.run,closed15:x.latest15??null,prior15:x.k15?.[0]??null,
+        bounce:x.k5?.t??null,ref:x.k5?.ref??null,follow:x.c1,held:x.k5?.held??null,
+        reverse15:r.rev?.k15?.[0]??null,reverse5:r.rev?.k5?.t??null,
+        reverse1:r.rev?.c1??null,early:!!x.roll,miss5:lastMiss,
+        miss1:state==='failed_1'?b.miss1??null:null,
+        next5:state==='need_5'?hhmm(Math.floor(endT/300)*300+300):null,
+        wait:x.wait,looks:[x.k15?.[1]??null,x.k5?.looks??null,x.k5?.one??null]};
+    }
     // One answer per strike and publication. `slim` leaves the drill-down facts out.
     const fits=new Map();
     function fit(k,slim) {
@@ -1148,6 +1207,9 @@
         else if(r.rev?.state==='early') reason=`Early indication for the opposite side (rolling) · ${title} has been under its previous-session line while ${other} bounced. Not chart-confirmed · ${r.rev.wait||'chart candles pending'}. No point is counted either way.`;
         else if(x.invalid) reason=`Setup invalidated · ${x.invalid}.`;
         else if(x.tilt) reason=`${title} and ${other} have both been under their previous-session lines for 15 minutes or more. That is decay or falling volatility, not direction, so the 15m test is not counted.`;
+        else if(x.latest15 && !x.k15) reason=other+' cleared its 15m chart test to '+x.latest15+'. Waiting for '+x.wait+'.';
+        else if(x.k15 && !x.k5) reason=other+' cleared its 15m chart test to '+x.k15[0]+'. Waiting for '+title+' to touch and reclaim a line in a later 5m chart candle.';
+        else if(x.k15 && x.k5 && x.c1===null) reason=title+' bounced to '+x.k5.t+'. Waiting for the next completed minute ('+x.wait+').'+(endT>clock(x.k5.t)?' Its result is missing.':'');
         else if(x.s15!==true) {
           const span=key=>{const row=swingRow(key), n=row?.stages?.span;
             return Number.isInteger(n) ? n+'m' : row?.day?.why ? 'interrupted · '+row.day.why : 'no completed minute yet';};
@@ -1162,9 +1224,14 @@
         if(outside) reason=`${title} is outside the eight scored contracts, so it adds no points. Its own pair with ${other} is read from the same data. `+reason;
       }
       if(disagree) reason+=' The options and futures point in opposite directions.';
+      const setup=setupProof(r,pending);
+      if(setup?.miss5){
+        const [time,yesterday,today]=setup.miss5;
+        reason+=' The 5m candle to '+time+' · yesterday’s line · '+yesterday+' · today’s line · '+today+'.';
+      }
       const shown=slim ? null : facts(k,r,outside);
       const earlier=shown ? shown.record.earlier : outside ? carried(r,true) : anyCarried??=carried(r,false);
-      return {...result,detail:common+leg,reason,pending,confirmation:r?.sequence,facts:shown,
+      return {...result,detail:common+leg,reason,pending,confirmation:r?.sequence,setup,facts:shown,
         items:earlier?result.items:[...result.items,
           'Earlier-session premium swings · none saved for these contracts. The observer saves them at each close it records.']};
     }

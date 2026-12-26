@@ -391,7 +391,8 @@
         held.trigger_t!=null&&(!positive(held.trigger_t)||held.trigger_t>held.t_in)))
       return {k,why:'Holding identity or fill invalid'};
     const cand={k,q:a?.qty??null,coverage:price(a?.coverage),net:a?.coverage?price(a.net):null,
-      flow:price(a?.rows?.[2]?.value),grade:a?.score==null?null:(a.strictGrade??a.grade),confirmed:a?.pending===false,
+      flow:price(a?.rows?.[2]?.value),grade:a?.score==null?null:(a.strictGrade??a.grade),confirmed:a?.pending===false &&
+        (a.rows?.[0]?.setup ? a.rows[0].setup.qualified===true : a.rows?.[0]?.confirmation!==-1),
       wing:price(a?.rows?.[5]?.value),rank:null,stress:stress.observed?.[ix]?stress.losses[ix]:null,
       offBand:h.offBand===true};
     const fail=why=>({...cand,why});

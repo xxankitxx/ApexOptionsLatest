@@ -50,7 +50,10 @@
       facts:r?.facts && typeof r.facts==='object' ? r.facts : undefined,
       detail:r?.detail || r?.reason || 'No verified reading.', scope:r?.scope || '', face:r?.face || '', matrix:r?.matrix,
       reason:r?.reason || '', items:Array.isArray(r?.items) ? r.items.slice(0,60) : []};
-    if(id==='anchor' && (r?.confirmation===1 || r?.confirmation===-1))row.confirmation=r.confirmation;
+    if(id==='anchor'){
+      if(r?.confirmation===1 || r?.confirmation===-1)row.confirmation=r.confirmation;
+      if(r?.setup?.v===1)row.setup=r.setup;
+    }
     if(id==='structure'){
       const u=r?.remainingFor,d=r?.remainingAgainst;
       // Only verified allocations narrow the interval. An invalid or legacy row
@@ -316,6 +319,22 @@
   }
   function setupWord(a){
     const r=a?.rows?.[0],rec=r?.facts?.record;
+    const s=r?.setup;
+    if(s){
+      const word={
+        missing_price:'Pair price unavailable',missing_anchor:'Prior AVWAP missing',
+        missing_history:'Waiting for closed bars',history_gap:'Candle history interrupted',
+        quiet_15:'No opposing volume',unverified_15:'15m candle unverified',missing_5:'5m history missing',
+        both_below:'Both premiums below',need_15:'Need full 15m below',
+        forming_15:'15m candle pending',need_5:'15m passed · need 5m bounce',
+        forming_1:'Bounce seen · waiting for 1m',missing_1:'1m result missing',failed_1:'1m failed · need new bounce',
+        lost_5:'Bounce lost its line',price_left:'Price left the setup',
+        opposite:'Opposite setup confirmed',confirmed:'Setup confirmed',
+        missing_futures:'Futures unavailable',futures_disagree:'Futures not aligned',
+        basket_disagree:'Options not aligned'
+      }[s.state];
+      if(word)return word;
+    }
     if(!r?.quality)return 'AVWAP unavailable';
     if(a.counter)return 'Chart opposes the balance';
     if(!a.pending)return rec?.sel_seq===-1 || r.confirmation===-1?'Opposite setup confirmed':'Setup confirmed';
@@ -325,6 +344,24 @@
     if(rec?.sel_state==='invalid')return 'Setup invalidated';
     if(rec?.sel_state==='tilt')return 'Both premiums weak';
     return rec?.sel_wait?'Waiting for '+rec.sel_wait.replace(/^a /,''):'Setup pending';
+  }
+  function setupNote(a){
+    const s=a?.rows?.[0]?.setup;
+    if(!s)return a.pending?'Exact pair unconfirmed':a.counter?'Opposes the evidence':'Pair and basket aligned';
+    const pair=s.ce+' CE / '+s.pe+' PE';
+    if(s.state==='confirmed')return pair+(a.counter?' · evidence conflicts':' · aligned');
+    if(s.state==='opposite')return pair+' · against this option';
+    if(s.seq===1||s.seq===-1)return pair+(s.seq===1?' · chart passed':' · opposite chart passed');
+    if(s.state==='need_5'&&s.miss5){
+      const [t,p,d]=s.miss5;
+      return pair+' · '+t+' · '+(p===d?'both lines · '+p:'prior '+p+' · today '+d);
+    }
+    if(s.state==='failed_1'&&s.miss1)return pair+' · '+s.miss1;
+    if(s.early)return pair+' · rolling indication only';
+    if(s.state==='forming_15'&&s.wait)return pair+' · '+s.wait;
+    if(s.state==='need_5')return pair+' · 15m to '+s.closed15+(s.next5?' · next 5m '+s.next5:'');
+    if(s.state==='forming_1'&&s.wait)return pair+' · '+s.wait;
+    return pair+' · unconfirmed';
   }
   // Rebuild a journaled interval from the original signed allocations alone.
   // Legacy rows without the side split retain their original description.
@@ -1374,5 +1411,5 @@
     }
     return 'waiting for clean inputs';
   }
-  window.ApexEvidence={CALL,SWITCH,turned,gradeWord,supportText,directionWord,setupWord,gradeChecks,recordedDirection,callTotal,callShares,callDepth,callMoved,callState,callRecord,steady,steadyWord,saleLine,SALE,steadyKey,guardCause,create,assess,validLag,describe,dials,brief,context,peerView:peers,bookName,THIN,sig,pct,sideName,split,budgets:Object.freeze(owners.map(x=>x[2]))};
+  window.ApexEvidence={CALL,SWITCH,turned,gradeWord,supportText,directionWord,setupWord,setupNote,gradeChecks,recordedDirection,callTotal,callShares,callDepth,callMoved,callState,callRecord,steady,steadyWord,saleLine,SALE,steadyKey,guardCause,create,assess,validLag,describe,dials,brief,context,peerView:peers,bookName,THIN,sig,pct,sideName,split,budgets:Object.freeze(owners.map(x=>x[2]))};
 })();
