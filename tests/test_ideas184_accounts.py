@@ -357,10 +357,13 @@ def test_the_page_shows_the_engines_own_rows_as_one_story(tmp_path, monkeypatch)
     import shutil
     import subprocess
     monkeypatch.setattr(config, "SUMMIT_LIVE_PARALLEL", True)          # as the live launcher runs: four accounts published
+    # 28 Dec: the page has called the engine's "rule price" the "signal price" and its "top quote" the "best price"
+    # since 26 Dec (docs/196 point 8); the
+    # engine's own words in a row (basis text, the exit line) are unchanged and are checked further up in this file.
     cases = [
         _engine_case("worked example, both legs through the order book", expect={
             # 25 Dec: results are whole rupees on the page, the exact figure is the tooltip
-            "receipt": ['<b class="rs down" title="\u2212\u20b91,576.25">\u2212\u20b91,576</b>', "rule price +\u20b95,850 \u00b7 +6.00 pts",
+            "receipt": ['<b class="rs down" title="\u2212\u20b91,576.25">\u2212\u20b91,576</b>', "signal price +\u20b95,850 \u00b7 +6.00 pts",
                         "\u20b997,663 paid for premium", "\u20b968 buy charge", "\u20b997,730 debited"],
             "flat": ["\u20b998,424 ready", "1 trade today, 0 won \u00b7 1 lost after charges"],
             "headline": ['>\u2212\u20b91,576 today</span>', 'title="After charges'],
@@ -368,15 +371,15 @@ def test_the_page_shows_the_engines_own_rows_as_one_story(tmp_path, monkeypatch)
             "card": ["1 closed \u00b7 1 lost \u00b7 0 won", "-\u20b91,576.25", "cash reconciles", "1 rule gain → cash loss"],
             "cards": ["P&amp;L after charges at order-book prices, closed trades"]}),
         _engine_case("buy at the top quote", asks=((100., 130),), expect={
-            "receipt": ["buy top quote \u00b7 sell order book", "buy packet age 0.1 s, quote age unverified"],
+            "receipt": ["buy best price \u00b7 sell order book", "buy packet age 0.1 s, quote age unverified"],
             "cards": ["1 leg not through the order book"]}),
         _engine_case("sale at the top quote", bids=((99., 130),), expect={
-            "receipt": ["buy order book \u00b7 sell top quote"]}),
+            "receipt": ["buy order book \u00b7 sell best price"]}),
         _engine_case("sale with no quote", exit_px=90., quote=False, expect={
-            "receipt": ["buy order book \u00b7 sell no quote (rule price)", "no quote for the contract"],
+            "receipt": ["buy order book \u00b7 sell no quote (signal price)", "no quote for the contract"],
             "card": ["1 unpriced"]}),
         _engine_case("purchase with no quote", spoil_buy="no quote", expect={
-            "receipt": ["buy no quote (rule price) \u00b7 sell order book"]}),
+            "receipt": ["buy no quote (signal price) \u00b7 sell order book"]}),
         _engine_case("recovery adjustment after a normal loss", second=dict(exit_px=110.), expect={
             "summary": ["2 trades \u00b7 0 won \u00b7 1 lost", "1 adjustment", "Cash checked"],
             "card": ["cash reconciles \u00b7 1 adjustment"]}),

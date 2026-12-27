@@ -226,3 +226,19 @@ Scope is Doc 196 §4. Detailed measurements, exceptions and screenshots are in [
 | 10:40 | 14 | BOOKED TODAY is the result on closed trades. Today in the header includes the open result. The possible sale after charges is a separate estimate. |
 | 10:48 | 15 · diagnosis | The fixture can show saved trades alongside missing opening-range and pullback history. No simulated readiness was added to the live page. |
 | 11:01 | 16 · verification | With stock data waiting, the queue sentence was seen marked “18 s old”. No matching Well supported grade appeared in either saved day’s observer readings. The grade rules remain unchanged. |
+
+## Mon 28 Dec, 04:20 to 04:40 — after the audit of documents 198 to 213
+
+Full record: [docs/214](../../../docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md). Page points only:
+
+| Time | Point | What changed |
+| --- | --- | --- |
+| 04:23 | docs/196 point 17 | The first of the four lights under a CALL says "15m put below" while waiting. Under a PUT it says "15m call below". |
+| 04:23 | events list | The tags read "No rules buy" and "No rules sell" and fit their 122 px column. |
+| 04:23 | docs/196 point 8 | The session panel says "signal price" in four places. The engine's own sentence still says "rule price". |
+| 04:23 | observer | The day file may grow to 192 MiB. The page shows the same figure. |
+| 04:23 | Live books strip | The label read by screen readers says "Live books compared with the trade". |
+| 04:23 | generators | mk.py and css.py hold the three hand edits of 28 Dec and produce the installed index.html and style.css exactly. |
+| 04:21 | comparison page | Switched off: one plain sentence and no reload. Switched on with no report yet: "No report for this session yet." No text under 12 px and no document number. |
+
+Still open on the page: the grade words of the six rows blink (no holding rule), and the new strip at the top of Market evidence uses developer words. Both wait for the owner's decision on Saturday's new grade rule.

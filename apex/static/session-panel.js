@@ -284,7 +284,7 @@
         ' pts. At equal factor budgets '+signed(m.shared)+' pts, budget change '+signed(m.mix)+
         ' pts. Instrument overlap is unknown.');
     }
-    if(d.peak)out+=note('Best observed full-size bid sweep ₹'+fmt(d.peak.price)+' at '+clock(d.peak.at)+' IST · net '+rs(d.peak.netRs)+' · '+(d.peak.basis||'basis not stated')+(ok(d.peak.sourceRs)?' · at the rule price before charges '+rs(d.peak.sourceRs):'')+'.');
+    if(d.peak)out+=note('Best observed full-size bid sweep ₹'+fmt(d.peak.price)+' at '+clock(d.peak.at)+' IST · net '+rs(d.peak.netRs)+' · '+(d.peak.basis||'basis not stated')+(ok(d.peak.sourceRs)?' · at the signal price before charges '+rs(d.peak.sourceRs):'')+'.');
     const active=d.rows.find(r=>r.k===f.current.strike+'|'+f.current.side);
     if(active?.why)out+=note(leg(active.k)+' · '+active.why);
     if(d.opinion)out+=note(d.opinion);
@@ -303,9 +303,9 @@
     // docs/183 C-02: a held row says which price it is measured from, and
     // shows the rule-price figure beside the account figure, never merged.
     const own=rows.find(r=>['account','source','unknown'].includes(r.basisKind));
-    if(own)out+=note('Held trade money · '+(own.basisKind==='account'?'account fill':own.basisKind==='source'?'estimate on the rule price':'account fill not published')+
+    if(own)out+=note('Held trade money · '+(own.basisKind==='account'?'account fill':own.basisKind==='source'?'estimate on the signal price':'account fill not published')+
       ' · net '+rs(own.netRs)+(ok(own.proceedsNet)?' · sale proceeds after sell charges ₹'+fmt(own.proceedsNet,0)+' (not profit)':'')+
-      (ok(own.sourceRs)?' · at the rule price before charges '+rs(own.sourceRs):'')+(own.unpriced?' · the buy had no quote':'')+' · '+(own.basis||'')+'.');
+      (ok(own.sourceRs)?' · at the signal price before charges '+rs(own.sourceRs):'')+(own.unpriced?' · the buy had no quote':'')+' · '+(own.basis||'')+'.');
     out+=table('Quote evidence and affordability · quantities below are separate estimates',
       ['Contract','Quote IST','Depth IST','Valid through','Cash basis','Affordable units','Carried units','Cost %'],
       rows.map(r=>[leg(r.k),clock(r.quoteAt),clock(r.depthAt),clock(r.validUntil),r.cashBasis,r.fundedQty,r.carriedQty,pct(r.friction)]));
@@ -384,7 +384,7 @@
       if(Array.isArray(q.events)&&q.events.length)lead+=table('Tracked price levels · last 15 seconds · one row per price',
         ['IST','Level','Class','Δ qty','× level avg','Volume explains','Volume given','Confidence','State','Age'],q.events.slice(0,8).map(event));
       const r0=q.result;
-      if(r0)lead+=note('Result if the full quantity is sold at the displayed bids · net '+rs(r0.netRs)+' · '+(r0.basis||'basis not stated')+(ok(r0.sourceRs)?' · at the rule price before charges '+rs(r0.sourceRs):'')+(r0.why?' · '+r0.why:'')+'.');
+      if(r0)lead+=note('Result if the full quantity is sold at the displayed bids · net '+rs(r0.netRs)+' · '+(r0.basis||'basis not stated')+(ok(r0.sourceRs)?' · at the signal price before charges '+rs(r0.sourceRs):'')+(r0.why?' · '+r0.why:'')+'.');
       const im=q.impact;
       if(im)lead+=note('Square-root impact · a what-if, coefficient assumed (Y = '+(im.Y??'—')+') · '+
         (ok(im.perUnit)?'₹'+fmt(im.perUnit)+' per unit, ₹'+fmt(im.total,0)+' in all ('+pct(im.pctOfBid)+' of the bid) · order is '+pct(ok(im.share)?100*im.share:null)+' of projected volume · observed ladder cost ₹'+fmt(im.observedWalk,0)+'.':
@@ -469,7 +469,7 @@
         series.map(([k,r])=>[k,r?.expected,r?.n,r?.paused,r?.complete,ratio(r?.full,r?.expected),
           ...names.map((_,i)=>ratio(r?.factors?.[i],r?.expected))]))+
       note('Observer launches '+h.starts+' · skipped publications '+h.skipped+' · observer errors '+h.failures+' · journal '+
-        (h.bytes===null?'size unknown · detail log write failed':fmt(h.bytes/1048576,1)+' / 128 MiB')+
+        (h.bytes===null?'size unknown · detail log write failed':fmt(h.bytes/1048576,1)+' / 192 MiB')+
         '. Publication gaps measure observer sampling only. They cannot count lost broker ticks.')+
       note('Cash stream · '+(o.status||'No status')+' · '+n+'/50 recent · '+(o.attempts??'—')+' connections attempted · largest interval '+fmt(o.delay)+'s · last report '+clock(o.made)+' IST · '+d.route+' anchors.')+
       (o.stats?table('Candle checks',['Status','Count'],Object.entries(o.stats)):'')+

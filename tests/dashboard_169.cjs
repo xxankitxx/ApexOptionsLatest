@@ -172,7 +172,7 @@ test('peer totals, direction, omitted book, stale re-entry, flat and account swi
     row(0,'CE','for'),row(1,'PE','against'),row(2,null,'neutral'),{...row(3,null,'neutral'),pending:true},
     {book:'trial_summit',instance:'trial_summit',state:'for',rr:'CE',strike:25000}]};
   w.ApexPeers.show(s);assert.equal(peer.dataset.state,'complete');
-  for(const label of ['1','In favour · 1','Against · 1','Neutral · 2','pending','4 of 4 other books read'])assert(peer.innerHTML.includes(label));
+  for(const label of ['1','In favour · 1','Against · 1','Neutral · 2','pending','4 of 4 other books read</small>'])assert(peer.innerHTML.includes(label));
   assert(!peer.innerHTML.includes('trial_summit'));
   const members=[pos.src,...expected].map(book=>({book}));
   const cd={...s.conductor,members};
@@ -189,7 +189,7 @@ test('peer totals, direction, omitted book, stale re-entry, flat and account swi
   show({expected:undefined},{members:undefined});
   assert.equal(peer.dataset.state,'unavailable');
   show({expected:expected.slice(1)});
-  assert.match(peer.innerHTML,/3 of 4 other books read.*Unavailable · 1.*Opening range/);
+  assert.match(peer.innerHTML,/3 of 4 other books read<\/small>.*Unavailable · 1.*Opening range/);
   for(const change of [{instance:'trial_entry'},{pending:true},{strike:25050.5}]){
     show({rows:[{...a.rows[0],...change},...a.rows.slice(1)]});
     assert.match(peer.innerHTML,/In favour · 0.*Unavailable · 1.*Opening range/);

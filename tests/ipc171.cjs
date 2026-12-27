@@ -135,7 +135,7 @@ test('restarted observer does not double log an unchanged transaction in the sam
   assert.equal(read().at,base+.2);assert.equal(rows().length,1);assert.equal(read().health.starts,2);
 });
 test('near-cap stat failure never reopens a full log',()=>{
-  priorBytes=128*1024*1024-1;statFail=true;send(2,0);statFail=false;send(4,1);
+  priorBytes=192*1024*1024-1;statFail=true;send(2,0);statFail=false;send(4,1);
   assert.equal(logs,'');assert.equal(read().health.bytes,priorBytes);assert(read().health.capped);
   start();send(6,2);assert.equal(logs,'');assert.equal(read().at,base+2);
 });

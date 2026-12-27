@@ -2,9 +2,9 @@
 
 A standalone Nifty options dashboard for **live market data and paper trading**. It buys calls or puts on paper with an all-in, whole-lot account starting at ₹1,00,000. It does not submit orders to the broker.
 
-## Snapshot of 26 December 2026
+## Snapshot of 28 December 2026
 
-[Doc 202, AVWAP confirmation audit](docs/202_AVWAP_CONFIRMATION_AUDIT_26DEC.md) · [Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
+[Doc 214, audit of the work of 26 to 28 December and what was mended](docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md) · [Doc 202, AVWAP confirmation audit](docs/202_AVWAP_CONFIRMATION_AUDIT_26DEC.md) · [Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
 
 This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. Historical raw feeds, private profiles, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the local session command below to configure credentials.
 
@@ -12,7 +12,7 @@ This snapshot includes the current application, tests, research source, document
 
 Use a synchronized Windows clock and connect mains power. The lead, three trials and five comparison books are included. Keep the terminal open during the session. The optional trained Forecast Lab layer is disabled in this snapshot. Its historical model used a different scikit-learn release. The current startup path uses the saved state.
 
-Use **64-bit Python 3.13** with the Windows `py` launcher. Clone or extract the **whole repository** into a short, writable folder. Keep the supplied `data` directory alongside `apex`. The accounts use the saved learning state, rules, probability model and prior-session summaries. Install **Node.js 20 or later** on PATH for the session observer. No separate research process, replay or raw tick archive is required to launch.
+Use **64-bit Python 3.13** with the Windows `py` launcher. Clone or extract the **whole repository** into a short, writable folder. Keep the supplied `data` directory alongside `apex`. The accounts use the saved learning state, rules, probability model and prior-session summaries. Install **Node.js 20 or later** on PATH for the session observer. Keep `research/audits/doc210` for the optional 24-book comparison. No separate research process, replay or raw tick archive is required to launch.
 
 In PowerShell, open the folder containing `ApexOptions.cmd` and run this once.
 
@@ -32,6 +32,7 @@ Setup creates a project-local `.venv`, installs the versions tested on Windows f
 1. On the first run, enter your Breeze API key and secret at the hidden prompts. Complete login in the browser and paste the new session value or redirect URL into PowerShell. The default profile is `secrets\breeze.json`. It stays local and is ignored by Git.
 2. `start` runs the online preflight. It starts the app only if preflight succeeds. To check connectivity without launching use `.\ApexOptions.cmd preflight`. If you get **NO-GO**, read the failed line. An expired session requires a new login. A busy port can mean the app is already open.
 3. Check [the local dashboard](http://127.0.0.1:8780/) for fresh data, the configured paper accounts and the actual symbol coverage. The independent stock candle feed can be unavailable even when index quotes work. Forecast Lab starts alongside the engine. Use Ctrl+C to stop and wait for the final save message.
+4. The 24 live paper comparisons are **switched off unless you ask for them**. To have them for one session, set `APEX_SHADOW24=1` in the same window before the start (PowerShell: `$env:APEX_SHADOW24 = "1"`). Then open **Other books → Shadow books today → [Compare 24 after costs](http://127.0.0.1:8780/shadow-24)** and confirm the report is current, processed frames are increasing and the data guard is clear. The raised thread level for the engine and the feed is switched off in the same way and is asked for with `APEX_THREAD_BOOST=1`. Neither has run in a live session yet. See [Doc 214](docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md) for why, [Doc 211](docs/211_LIVE_SHADOW_COMPARISON_28DEC.md) for the accounting and [Doc 212](docs/212_WINDOWS_LAUNCH_AND_SHADOW_CHECKS_28DEC.md) for the Windows checks.
 
 | Paper account | Purpose |
 | --- | --- |
@@ -50,7 +51,7 @@ Previous-session inputs are dated. SIDE WATCH and other panels can withhold read
 
 ### Direct Python commands
 
-The wrapper uses `.venv\Scripts\python.exe run_apex.py` with `check`, `session`, `preflight` and `live`. For a separate profile append `--profile NAME` consistently to each of the last three commands. For a demonstration with generated prices and no broker login use `.\.venv\Scripts\python.exe run_apex.py sim`. Simulation uses a separate data folder and different defaults from the four-account live launch.
+The wrapper uses `.venv\Scripts\python.exe run_apex.py` with `check`, `session`, `preflight` and `live`. For a separate profile append `--profile NAME` consistently to each of the last three commands. For a demonstration with generated prices and no broker login use `.\.venv\Scripts\python.exe run_apex.py sim`. Simulation uses a separate data folder and different defaults from the live launch.
 
 ## Dashboard reference from the original release
 

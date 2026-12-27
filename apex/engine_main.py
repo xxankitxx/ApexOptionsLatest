@@ -886,6 +886,13 @@ class Engine:
 
     def _fault(self, name):
         """Log the exception being handled, at most once a minute per name."""
+        # Only decision failures can invalidate an observed book. Report-only
+        # callbacks (e.g. "pred note" and "conductor alignment") are independent.
+        if getattr(self, "_shadow24", None) is not None and (
+                name in ("pred", "pred start", "gen2", "risk step", "conductor", "risk conductor")
+                or name.startswith(("council ", "entry ", "exit ", "conductor ",
+                                    "risk council ", "risk conductor ")) and name != "conductor alignment"):
+            self.__dict__.setdefault("_shadow24_faults", set()).add(name)
         now = time.monotonic()
         if config.SUMMIT_LIVE_PARALLEL and "conductor" in name.split():
             account = name.split()[-1]
@@ -1349,6 +1356,7 @@ class Engine:
     def step(self):
         self._lap_t = time.perf_counter()
         now_ns = self.t.now_ns()
+        self._shadow24_time = now_ns
         now_s = now_ns / 1e9
         self.now_s = now_s
         self.now_dt = datetime.fromtimestamp(now_s, config.IST)
@@ -2914,6 +2922,7 @@ class Engine:
         (T02: the per-row values are gathered once as Python floats; the session-open epoch and the
         clock are computed once per call instead of once per row. Same dicts, same values.)"""
         now_ns = self.t.now_ns()
+        self._shadow24_quote_time = now_ns
         opts = self.opts
         if not opts:
             return []
@@ -4203,6 +4212,7 @@ class Engine:
 
     def _run_loop(self):
         from .feed_core import source_hash
+        comparison = getattr(self, "_shadow24", None)
         log(f"starting in {self.mode} mode · code {source_hash()}")
         src = audio.init(log)
         log(f"audio: {src}" if src else "audio: off")
@@ -4235,6 +4245,15 @@ class Engine:
                 if lock:
                     continue
                 time.sleep(0.5)
+            # The trade, save, heartbeat and dashboard cycle has completed.
+            # The hand-off runs before the pass is timed, so its cost is inside
+            # loop_ms, the SLOW TICK lines and the page. Never wait for the comparison.
+            if comparison is not None and not comparison.paused:
+                try:
+                    comparison.after_step(self, ok, t0)
+                except Exception as exc:
+                    comparison = None
+                    log(f"SHADOW 24 handoff disabled: {type(exc).__name__}")
             self.loop_ms = (time.perf_counter() - t0) * 1000
             if self.mode == "live" and self.loop_ms > 300.0:
                 self._thread_ms = (time.thread_time() - cpu0) * 1000
@@ -4358,9 +4377,34 @@ def main():
     warnings.filterwarnings("ignore", category=RuntimeWarning)   # NaN = "no quote yet"
     mode = sys.argv[1] if len(sys.argv) > 1 else "live"
     LOG = open(os.path.join(config.LOG_DIR, "engine.log"), "a", encoding="utf-8")
+    if mode == "live":
+        from .host_perf import ensure_live_priority
+        ensure_live_priority("apex.engine_main", log)
     t = Table()
     blob = StateBlob()
-    Engine(t, blob, mode).run()
+    eng = Engine(t, blob, mode)
+    link = None
+    # Off unless the owner switches it on for the session with APEX_SHADOW24=1 (docs/214).
+    if mode == "live" and config.PAPER_ONLY and os.environ.get("APEX_SHADOW24", "").strip() == "1":
+        try:
+            from research.audits.doc210.live_bridge import Link
+            link = eng._shadow24 = Link(config, log)
+            log(f"SHADOW 24 paper comparison starting. http://127.0.0.1:{config.PORT}/shadow-24")
+        except Exception as exc:
+            log(f"SHADOW 24 unavailable, primary engine continues: {type(exc).__name__}: {exc}")
+    try:
+        if mode == "live" and config.FEED_SYNC_DISPATCH:
+            from .host_perf import live_dispatch
+            with live_dispatch("engine", log):
+                eng.run()
+        else:
+            eng.run()
+    finally:
+        if link is not None:
+            try:
+                link.close()
+            except Exception as exc:
+                log(f"SHADOW 24 shutdown: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

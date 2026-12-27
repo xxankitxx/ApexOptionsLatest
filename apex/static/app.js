@@ -2464,7 +2464,7 @@ function renderBooks(s) {
 
 function renderTape(s) {
   const ev = s.events || [];
-  const names = { ENTRY: "Bought", EXIT: "Sold", "RAW-ENTRY": "No rules · buy", "RAW-EXIT": "No rules · sell", SYSTEM: "System", DATA: "Prices", LEARN: "Learned", ARMED: "Armed",
+  const names = { ENTRY: "Bought", EXIT: "Sold", "RAW-ENTRY": "No rules buy", "RAW-EXIT": "No rules sell", SYSTEM: "System", DATA: "Prices", LEARN: "Learned", ARMED: "Armed",
                   SPIKE: "Straddle spike", SHIFT: "ATM rolled", GAP: "Data gap", PREMIUM: "Holding up" };      // K5-17: "Premium growing" was cut off; "Holding up" is the name of its tile
   const said = (x) => { const t = window.ApexBooks ? window.ApexBooks.text(x) : x; return typeof t === "string" ? t.replace(/\bRAW\b/g,"No rules").replace(/\b(CE|PE)\b/g, sideWord).replace(/rule price/gi, "signal price").replace(/account paid/gi, "paper purchase").replace(/top quote/gi, "best price") : t; };      // K5-15: CALL and PUT, not CE and PE
   $("ev").hh = ev.map(e => `<li class="${prEsc(e.k)}"><span class="t">${prEsc(e.t)}</span><span class="k">${prEsc(names[e.k] || e.k)}</span><span title="${prEsc(said(e.x))}">${prEsc(wholeRs(said(e.x)))}</span></li>`).join("");

@@ -115,7 +115,7 @@ test('stale mark leaves independently fresh comparison and DOM repair',()=>{
   const s=snapshot();s.pos.mark_stale=true;w.ApexPeers.show(s);
   assert(w.ApexPeers.matches(s));assert(!w.ApexPeers.matches(snapshot()));
   target.innerHTML='different book';assert(!w.ApexPeers.matches(s));
-  w.ApexPeers.show(s);assert(w.ApexPeers.matches(s));assert.match(target.innerHTML,/4 of 4 other books read/);
+  w.ApexPeers.show(s);assert(w.ApexPeers.matches(s));assert.match(target.innerHTML,/4 of 4 other books read<\/small>/);
   s.pos.t_in++;assert(!w.ApexPeers.matches(s));
 });
 test('duplicate expected peer',()=>{
@@ -125,7 +125,7 @@ test('duplicate expected peer',()=>{
 test('alias across all four accounts',()=>{
   for(const instance of ['conductor','trial_summit','trial_plan_pressure','trial_entry']){
     const s=snapshot();s.conductor.alignment.rows[0].instance=instance;w.ApexPeers.show(s);
-    assert.match(target.innerHTML,/3 of 4 other books read.*Unavailable · 1/);
+    assert.match(target.innerHTML,/3 of 4 other books read<\/small>.*Unavailable · 1/);
   }
 });
 console.log(ran+' checks, '+failed+' failures');process.exitCode=failed?1:0;

@@ -69,7 +69,7 @@ test('same-second restore retains measured log size and the next write checks ac
   start();send(4,.1);
   assert.equal(read().health.detailLogged,true);assert.equal(read().health.bytes,bytes);
   assert.equal(rows().length,1);
-  priorBytes=128*1024*1024-bytes;
+  priorBytes=192*1024*1024-bytes;
   send(6,1);assert.equal(read().health.capped,true);assert.equal(rows().length,1);
 });
 test('restart stat denial exposes missing detail without doubling an existing row',()=>{

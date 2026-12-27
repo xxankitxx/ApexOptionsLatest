@@ -313,9 +313,9 @@ class Anchors:
             # send extra precision at a displayed tie with a current mark.
             mark = marks.get(key) if marks else None
             if mark and mark[0] in levels[:2]:
-                prior = (p[0]*p[1]+v[0]*v[1])/(p[1]+v[1]) if p else None
-                if levels[0] != v[0] or levels[1] != prior:
-                    exact[key] = [v[0], prior]
+                prior_exact = (p[0]*p[1]+v[0]*v[1])/(p[1]+v[1]) if p else None
+                if levels[0] != v[0] or levels[1] != prior_exact:
+                    exact[key] = [v[0], prior_exact]
         # Keep both weeks near the close, including the next-week rows absent from a
         # single-front-week nightly summary. Never replace a missing leg with zero.
         close_h, close_m = config.session_clock(datetime.fromtimestamp(now,config.IST))["close"]

@@ -2,13 +2,14 @@
 (() => {
   'use strict';
   // SWITCHES. All five stand here, one line each: change true to false, or false to true, and reload the page and the
-  // observer. As they stand they are how the page counted before 25 Dec; the owner decides (docs/194). Each day's saved
-  // rows name the ones that differ. The recommended side is written after each.
+  // observer. Four stand as the page counted before 25 Dec; LEVEL_HISTORY_REPAIR was turned on on 26 Dec (docs/199).
+  // The owner decides each (docs/194, docs/214). Each day's saved rows name the ones that differ. The recommended
+  // side is written after each.
   const SWITCH=Object.freeze({
     SOLD_BOOKS_COUNT: true,          // recommended false: a comparison book that has sold is not a vote
     CANCELLED_QUEUE_RULE: false,     // recommended true: a queue that shrank by cancelling is not buying or selling
-    ANCHOR_BLOCKS_GRADE: true,       // recommended false: an unfinished AVWAP sequence no longer blocks the six-row grade
-    LEVEL_HISTORY_REPAIR: true,      // Doc 198: retain completed tests through ordinary late prints
+    ANCHOR_BLOCKS_GRADE: true,       // since grade version 2 (docs/201) it holds back the strict grade only; the shown grade ignores it
+    LEVEL_HISTORY_REPAIR: true,      // turned on 26 Dec (docs/199); recommended true: an ordinary late print no longer erases the tested levels
     REPEATED_OI_POLL_REPAIR: false,  // recommended true: the same open interest sent again is old news, not a new reading
   });
   window.ApexSwitches=SWITCH;

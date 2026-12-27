@@ -228,6 +228,19 @@ def install_sync_dispatch():
         return orig(self, pkt)
 
     cls._receive_packet = _receive_packet
+    # Engine.IO starts a dedicated read thread on each WebSocket connection.
+    # Match the engine thread at loop entry, outside all packet callbacks.
+    reader = getattr(cls, "_read_loop_websocket", None)
+    if callable(reader) and os.name == "nt" and os.environ.get("APEX_LAUNCH_MODE") == "live":
+        from .host_perf import live_dispatch
+
+        def read_socket(self, *args, **kwargs):
+            with live_dispatch("websocket", log):
+                return reader(self, *args, **kwargs)
+
+        cls._read_loop_websocket = read_socket
+    elif os.name == "nt" and os.environ.get("APEX_LAUNCH_MODE") == "live":
+        log("WARNING: websocket scheduling unchanged, read loop hook unavailable")
     cls._apex_sync = True
     log("engineio: messages dispatched in the read loop, in order (D-106)")
     return True
@@ -1051,6 +1064,8 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl+C is the supervisor's: it sets ctrl.stop
     profile = sys.argv[1] if len(sys.argv) > 1 else ""
     LOG = open(os.path.join(config.LOG_DIR, "feed.log"), "a", encoding="utf-8")
+    from .host_perf import ensure_live_priority
+    ensure_live_priority("apex.feed_breeze", log)
     log(f"starting (TLS trust: {install_trust()})")
     t = Table()
     feed = None

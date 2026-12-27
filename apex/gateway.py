@@ -227,6 +227,35 @@ def index():
     return Response(_index_html(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/shadow-24")
+def live_shadow_comparison():
+    """Only serve the current day's separately written paper comparison."""
+    from pathlib import Path
+    directory = "shadow24" if config.PORT == 8780 else f"shadow24_{config.PORT}"
+    root = Path(config.DATA_DIR) / directory
+    switched_on = os.environ.get("APEX_SHADOW24", "").strip() == "1"   # same rule as the engine
+    try:
+        pointer = root / "current.txt"
+        if (not switched_on or
+                pointer.stat().st_mtime < float(os.environ.get("APEX_SHADOW24_AFTER", "0"))):
+            raise ValueError("not this launch")
+        current = pointer.read_text(encoding="ascii")
+        if not re.fullmatch(config.now_ist().date().isoformat() + "/[0-9a-f]{32}", current):
+            raise ValueError("not today's comparison")
+        page = (root / current / "comparison.html").read_bytes()
+        page = page.replace(b"<!-- live-refresh -->", b'<script src="/static/shadow24.js"></script>')
+    except (OSError, ValueError):
+        if switched_on:      # a report may still come: look again every 10 seconds
+            page = ('<title>Shadow books</title><meta http-equiv="refresh" content="10">'
+                    "<h2>Today's comparison is unavailable</h2>"
+                    "<p>No report for this session yet.</p>")
+        else:
+            page = ("<title>Shadow books</title>"
+                    "<h2>Today's comparison is unavailable</h2>"
+                    "<p>The 24-book comparison is switched off for this session.</p>")
+    return Response(page, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/build")
 def build():
     from . import buildstamp

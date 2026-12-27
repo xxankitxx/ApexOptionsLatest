@@ -204,8 +204,10 @@ def busy_python(own_pids=(), run=None):
             rows = parse_wmic_processes(r.stdout)
         except Exception:
             return None
+    # The engine's own comparison worker is part of the system, not a stray heavy job.
     return [(pid, cmd[:160]) for pid, cmd in rows
-            if pid not in own_pids and pid != os.getpid() and "run_apex" not in cmd]
+            if pid not in own_pids and pid != os.getpid() and "run_apex" not in cmd
+            and "doc210.live_worker" not in cmd]
 
 
 def spawn(module, args, mode, data_dir=None):
@@ -440,6 +442,9 @@ def _stop_host(stop):
 def supervise(mode, feed_args, speed=1.0, open_browser=True, data_dir=None, helpers=None, stay_open=False):
     data_dir = data_dir or data_dir_for(mode)
     os.environ["APEX_DATA"] = data_dir
+    if mode == "live":
+        # A previous launch's same-day report must not impersonate this run.
+        os.environ["APEX_SHADOW24_AFTER"] = str(time.time())
     from apex import config
     from apex.table import StateBlob, Table
     if mode == "live" and not config.is_trading_day(config.now_ist().date()):
@@ -788,7 +793,7 @@ def cmd_session(profile):
     more = f" --profile {profile}" if profile else ""
     next_step = (r"run .\ApexOptions.cmd start (it checks first, then starts)"
                  if os.environ.get("APEX_WINDOWS_LAUNCHER") == "1" and not profile
-                 else f"run python run_apex.py preflight{more} (the start-up check), then python run_apex.py live{more}")
+                 else f"run py -3.13 run_apex.py preflight{more} (the start-up check), then py -3.13 run_apex.py live{more}")
     print(f"Saved to {path}. Keep the session local.\n"
           "  If ApexOptions is already open and waiting for a new token: nothing more to do, it reconnects by itself "
           f"within about 10 seconds.\n  If it is not started yet: {next_step}")
@@ -1038,6 +1043,36 @@ def cmd_preflight(profile, *, offline=False):
         laptop_note()
     probs = config.validate()
     check("configuration self-check", not probs, "; ".join(probs) if probs else "")
+    if os.name == "nt":
+        try:
+            import psutil
+            psutil.Process().nice()  # read only, no priority change during preflight
+            check("Windows process priority support", True)
+        except Exception as exc:
+            if offline:
+                check("Windows process priority support", False, type(exc).__name__)
+            else:
+                print("  [WARN] Windows priority checks unavailable. Check the psutil installation.")
+    shadow_on = os.environ.get("APEX_SHADOW24", "").strip() == "1"   # same rule as the engine: off unless asked for
+    if not shadow_on and not offline:
+        print("  [NOTE] Shadow 24 comparison is off. Setting APEX_SHADOW24=1 before the start turns it on for a session.")
+    else:
+        try:
+            from research.audits.doc210 import live_worker, live_session, display
+            if sys.version_info < (3, 13) or len(live_session.PROFILES) != 24:
+                raise RuntimeError("Requires Python 3.13+ and 24 profiles")
+            if set(live_session.PROFILES).difference(config.VARIANTS) or not config.FILL_NEXT_PRINT:
+                raise RuntimeError("Missing original book definitions or next-print mode")
+            if not os.path.getsize(os.path.join(config.STATIC_DIR, "shadow24.js")):
+                raise RuntimeError("Missing comparison refresh script")
+            print("  [PASS] Shadow 24 paper comparison modules available. "
+                  + ("Check /shadow-24 after launch." if shadow_on else "Off unless APEX_SHADOW24=1 is set."))
+        except Exception as exc:
+            # An unavailable comparison must never block the primary trading process.
+            if offline:
+                check("Shadow 24 comparison installation", False, str(exc))
+            else:
+                print(f"  [WARN] Shadow 24 comparison unavailable: {exc}")
     # wsproto: the gateway's websocket backend (uvicorn ws="wsproto"); truststore: Windows-store
     # TLS trust for the live stream.  Both are in requirements.txt; a missing one is a real FAIL
     # (an earlier version printed PASS for a missing truststore, which hid the problem).
@@ -1155,7 +1190,7 @@ def cmd_preflight(profile, *, offline=False):
                 if os.environ.get("APEX_WINDOWS_LAUNCHER") == "1" and not profile:
                     note += r" — run .\ApexOptions.cmd session"
                 else:
-                    note += " — run python run_apex.py session" + (f" --profile {profile}" if profile else "")
+                    note += " — run py -3.13 run_apex.py session" + (f" --profile {profile}" if profile else "")
             else:
                 note = f"{type(e).__name__} during Breeze login. Verify connectivity and the security master."
             check("Breeze session valid today", False, note)
@@ -1227,7 +1262,7 @@ def cmd_preflight(profile, *, offline=False):
         check("credentials file", False, str(e))
     ok = all(res)
     go = ("GO — preflight passed" if os.environ.get("APEX_WINDOWS_LAUNCHER") == "1" and not profile
-          else "GO — start with:  python run_apex.py live" + (f" --profile {profile}" if profile else ""))
+          else "GO — start with:  py -3.13 run_apex.py live" + (f" --profile {profile}" if profile else ""))
     if ok and ui_issues:
         go = "Paper feed checks passed. DASHBOARD DEGRADED — see warnings above"
     if ok and not config.SUMMIT_LIVE_PARALLEL:

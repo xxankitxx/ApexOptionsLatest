@@ -284,6 +284,8 @@ section { position: relative; background: var(--panel-bg); border: 1px solid var
   background: var(--line-strong); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
 .sec-head > span { color: var(--mist); font: 500 var(--fs-sm)/1.3 var(--txt); font-variant-numeric: tabular-nums; text-align: right; min-width: 0; }
 .sec-head > span b { color: var(--ink-2); font-weight: 500; }
+.shadow24-link { color: var(--ink-2); font: 600 var(--fs-sm)/1.4 var(--txt); text-underline-offset: 3px; }
+.shadow24-link:hover, .shadow24-link:focus-visible { color: var(--ink); }
 .small, .legend { line-height: 1.45; }
 .legend { padding-top: 10px; border-top: 1px solid var(--hair); }
 .vortex { background: transparent; border: none; padding: 0; box-shadow: none; display: flex; flex-direction: column; }

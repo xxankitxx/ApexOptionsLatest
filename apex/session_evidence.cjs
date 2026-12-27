@@ -221,7 +221,7 @@ function main(dir,live,suffix='',timers=null) {
   const gatewayBuild=typeof tag==='string' && /^[a-f0-9]{8}$/.test(tag)?tag:null;
   const worker=process.env?.APEX_OBSERVER_NS;
   const evidenceSchema=185;
-  const budget=128*1024*1024;
+  const budget=192*1024*1024;   // 28 Dec: a row is about 45 % bigger since 26 Dec; 128 MiB left 0 to 9 % of room on a full day
   const ist=t=>new Date((t+19800)*1000).toISOString().slice(0,10);
   const count=x=>Number.isSafeInteger(x)&&x>=0?x:0;
   // A malformed recovered series can disable every future publication, or
