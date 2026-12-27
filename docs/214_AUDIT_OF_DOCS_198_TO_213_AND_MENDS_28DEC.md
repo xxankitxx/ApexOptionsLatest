@@ -14,8 +14,9 @@ run.
 - **Two things had been set to start by themselves today. Both are now switched off unless you ask for them.**
   They are the 24-book comparison ("Shadow 24") and a raised thread level for the engine and the feed. Neither has
   ever run in a live session. One line switches each on (see "The two switches").
-- **Nothing here makes the system more profitable.** It makes today's session the software that ran on
-  24 December, plus your four fixes, plus small proven mends.
+- **Nothing here makes the system more profitable.** Today's session trades by the rules that ran on
+  24 December plus your four fixes. The page also carries Saturday's changes to the score (point 3 below) and the
+  small proven mends listed here.
 - **60 findings** (some are one matter seen by two auditors). **32 mended, 7 mended in part, 6 are your
   decisions, 15 are not mended** and are listed with the reason.
 - **Tests:** all 265 Python test files and all 64 page test files pass, 2,560 single Python checks. One Python
