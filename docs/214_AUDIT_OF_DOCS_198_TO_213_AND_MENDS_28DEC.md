@@ -143,8 +143,13 @@ The auditors' notes and proof scripts are in `research/audit213/`.
 
 ## The push
 
-This state goes to the ApexOptionsLatest repository as one commit on top of what it holds. Nothing there is
-overwritten. That repository was set up on 26 December to keep the secrets folder out: its own README says the
-profile "stays local and is ignored by Git" and its ignore list names the folder. That is left as it is. Its README
-keeps its own wording, with today's changes added. Day-by-day paper records, captured evidence, raw ticks, the
-agents' work folders, the code graph and the second Python stay on the laptop, as in the snapshot of 26 December.
+This state went to the ApexOptionsLatest repository at 04:53 on 28 December, as one commit on top of what it
+held. Nothing there was overwritten. Its README keeps its own wording, with today's changes added. Day-by-day
+paper records, captured evidence, raw ticks, the agents' work folders, the code graph and the second Python stay
+on the laptop, as in the snapshot of 26 December.
+
+**The secrets folder.** That repository was set up on 26 December to keep it out: its README said the profile
+"stays local and is ignored by Git" and its ignore list named the folder. So the first push left it out and the
+owner was asked. The owner's answer, 28 December 07:50: "Add it". It went in the same morning as one further
+commit: the two profile files as they stood on the laptop, last written on 23 and 24 December. The README and the
+ignore list there now say that the default profile is tracked.

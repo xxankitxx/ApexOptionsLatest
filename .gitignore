@@ -43,8 +43,8 @@ data/sim/2*/
 # Files under data/replay that were committed before this date stay in the repository.
 data/replay/
 
-# Standalone snapshot. Credentials, captures and local runtime output stay private.
-/secrets/
+# Standalone snapshot. Captures, local runtime output, token caches and key files stay private.
+# 28 Dec (owner: "Add it"): the secrets folder is tracked here too, as in the backup repository.
 .env.*
 /data/evidence/
 /data/ticks/

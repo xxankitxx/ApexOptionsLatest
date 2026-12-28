@@ -1,12 +1,11 @@
 """Build the commit for the ApexOptionsLatest repository (remote `latest`), 28 Dec 2026.
 
 That repository holds a curated standalone snapshot with a history of its own (three commits of 26 Dec),
-so today's state goes ON TOP of its main as one new commit: nothing is overwritten and no force is needed.
+so each new state goes ON TOP of its main as one new commit: nothing is overwritten and no force is needed.
 The tree is built in a temporary index, so the working tree, the real index and the local branches stay as they are.
 
   py -3.13 research/audit213/final/build_commit.py            dry run: builds the tree, prints what it holds
   py -3.13 research/audit213/final/build_commit.py --write MSGFILE   also creates the commit object, prints its id
-  add --with-secrets to either form ONLY on the owner's word for this repository (see point 3)
 The push itself is a separate command:  git push latest <commit>:refs/heads/main
 
 Scope (the same as the snapshot of 26 Dec, plus what is new since):
@@ -15,13 +14,11 @@ Scope (the same as the snapshot of 26 Dec, plus what is new since):
      apex/ (not its graph cache), tests/, docs/ and research/audits/ (made after the snapshot), the root (made after
      the snapshot), research/summit16dec/, the two page generators, and of research/audit213/ only the reports and the
      final proof (not the agents' work copies);
-  3. NOT secrets/. This repository was set up on 26 Dec to keep credentials out: its own README says the profile
-     "stays local and is ignored by Git" and its .gitignore lists /secrets/. The owner's rule that secrets/ goes with
-     every commit was given for the backup repository; publishing credentials to a second public repository cannot be
-     undone, so it waits for the owner's word. With --with-secrets: secrets/ is added, the /secrets/ line is dropped and
-     the working README (which says the profile is tracked) is used as it is;
-  4. the snapshot's own .gitignore, unchanged, and the snapshot's own README with today's changes merged in
-     (final/README_snapshot.md), because the working README describes the backup repository."""
+  3. secrets/, from 28 Dec. The snapshot was set up on 26 Dec to keep it out, so the first push of 28 Dec left it out
+     and the owner was asked. The owner's answer (28 Dec, 07:50): "Add it". The owner's standing rule that secrets/
+     goes with every commit therefore holds for this repository too. Its contents are never read or printed here;
+  4. the snapshot's own .gitignore, with its /secrets/ line taken out once (line endings kept), and the snapshot's own
+     README (final/README_snapshot.md), because the working README describes the backup repository."""
 import os, pathlib, subprocess, sys, time
 
 R = pathlib.Path(__file__).resolve().parents[3]
@@ -31,8 +28,6 @@ CUT = time.mktime((2026, 12, 26, 13, 56, 0, 0, 0, -1))            # the snapshot
 SNAP_PRE = ("data/evidence/", "data/ticks/", "data/paper/", "data/forecast_lab/collect/", "data/forecast_lab/brains/",
             "data/sim/", "data/recovered/", "graphify-out/", "output/", "tmp/")
 ALWAYS = ("research/ui30/build/B6_work/mk.py", "research/ui30/build/B6_work/css.py")
-SECRETS = "--with-secrets" in sys.argv
-ARGS = [a for a in sys.argv[1:] if a != "--with-secrets"]
 README = R / "research/audit213/final/README_snapshot.md"
 
 
@@ -52,9 +47,7 @@ def snap_ignored(p):
 
 
 def in_scope(p, new):
-    if p.startswith("secrets/"):
-        return SECRETS
-    if p in ALWAYS:
+    if p.startswith("secrets/") or p in ALWAYS:
         return True
     if p.startswith("apex/"):
         return not p.startswith("apex/graphify-out/")
@@ -69,8 +62,27 @@ def in_scope(p, new):
     return False
 
 
+def snapshot_ignore():
+    """The snapshot's own ignore list without its /secrets/ line (owner, 28 Dec: "Add it"). None once that is done."""
+    raw = git("show", BASE + ":.gitignore", binary=True)
+    nl = b"\r\n" if b"\r\n" in raw else b"\n"
+    lines = raw.split(nl)
+    if not any(x.strip() == b"/secrets/" for x in lines):
+        return None
+    out = []
+    for x in lines:
+        if x.strip() == b"/secrets/":
+            continue
+        if x.startswith(b"# Standalone snapshot."):
+            out.append(b"# Standalone snapshot. Captures, local runtime output, token caches and key files stay private.")
+            out.append(b'# 28 Dec (owner: "Add it"): the secrets folder is tracked here too, as in the backup repository.')
+            continue
+        out.append(x)
+    return nl.join(out)
+
+
 def main():
-    write = len(ARGS) > 1 and ARGS[0] == "--write"
+    write = len(sys.argv) > 2 and sys.argv[1] == "--write"
     if IDX.exists():
         IDX.unlink()
     git("read-tree", BASE)
@@ -91,20 +103,13 @@ def main():
             fresh.append(p)
     if gone:
         git("update-index", "--force-remove", "-z", "--stdin", inp=("\0".join(gone) + "\0").encode("utf-8"))
-    own = (".gitignore",) if SECRETS else (".gitignore", "README.md")       # the snapshot's own versions of these stand
+    own = (".gitignore", "README.md")                                      # the snapshot's own versions of these stand
     paths = [p for p in add + fresh if p not in own]
     git("update-index", "--add", "-z", "--stdin", inp=("\0".join(paths) + "\0").encode("utf-8"))
-    if SECRETS:
-        old = git("show", BASE + ":.gitignore", binary=True).decode("utf-8")
-        lines = [x for x in old.splitlines() if x.strip() != "/secrets/"]
-        lines = [("# Standalone snapshot. Captures and local runtime output stay on the laptop." if x.startswith("# Standalone snapshot.") else x)
-                 for x in lines]
-        blob = git("hash-object", "-w", "--stdin", inp=("\n".join(lines) + "\n").encode("utf-8")).strip()
-        git("update-index", "--add", "--cacheinfo", f"100644,{blob},.gitignore")
-    else:
-        text = README.read_bytes().replace(b"\r\n", b"\n")
-        blob = git("hash-object", "-w", "--stdin", inp=text).strip()
-        git("update-index", "--add", "--cacheinfo", f"100644,{blob},README.md")
+    for name, data in ((".gitignore", snapshot_ignore()), ("README.md", README.read_bytes().replace(b"\r\n", b"\n"))):
+        if data is not None:
+            blob = git("hash-object", "-w", "--stdin", inp=data).strip()
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
     tree = git("write-tree").strip()
     stat = git("diff-tree", "-r", "--name-status", "--no-renames", BASE, tree).splitlines()
     kinds = {"A": [], "M": [], "D": []}
@@ -134,7 +139,7 @@ def main():
         for k in ("AUTHOR", "COMMITTER"):
             env[f"GIT_{k}_NAME"] = "xxankitxx"
             env[f"GIT_{k}_EMAIL"] = mail
-        r = subprocess.run(["git", "commit-tree", tree, "-p", BASE, "-F", ARGS[1]], cwd=R, env=env, capture_output=True, text=True)
+        r = subprocess.run(["git", "commit-tree", tree, "-p", BASE, "-F", sys.argv[2]], cwd=R, env=env, capture_output=True, text=True)
         if r.returncode:
             sys.exit("commit-tree failed: " + r.stderr[:400])
         print("commit " + r.stdout.strip())

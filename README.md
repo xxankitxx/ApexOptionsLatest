@@ -6,7 +6,7 @@ A standalone Nifty options dashboard for **live market data and paper trading**.
 
 [Doc 214, audit of the work of 26 to 28 December and what was mended](docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md) · [Doc 202, AVWAP confirmation audit](docs/202_AVWAP_CONFIRMATION_AUDIT_26DEC.md) · [Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
 
-This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. Historical raw feeds, private profiles, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the local session command below to configure credentials.
+This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. From 28 December it also includes the default Breeze profile, by the owner's decision. Historical raw feeds, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the session command below to renew the day's login.
 
 ## Start on Windows
 
@@ -29,7 +29,7 @@ Setup creates a project-local `.venv`, installs the versions tested on Windows f
 .\ApexOptions.cmd start
 ```
 
-1. On the first run, enter your Breeze API key and secret at the hidden prompts. Complete login in the browser and paste the new session value or redirect URL into PowerShell. The default profile is `secrets\breeze.json`. It stays local and is ignored by Git.
+1. Complete Breeze login in the browser. Paste the new session value or the redirect URL into the hidden prompt in PowerShell. The default profile is `secrets\breeze.json`. No `p2` profile is needed. This repository tracks the default profile, so keep daily session changes local.
 2. `start` runs the online preflight. It starts the app only if preflight succeeds. To check connectivity without launching use `.\ApexOptions.cmd preflight`. If you get **NO-GO**, read the failed line. An expired session requires a new login. A busy port can mean the app is already open.
 3. Check [the local dashboard](http://127.0.0.1:8780/) for fresh data, the configured paper accounts and the actual symbol coverage. The independent stock candle feed can be unavailable even when index quotes work. Forecast Lab starts alongside the engine. Use Ctrl+C to stop and wait for the final save message.
 4. The 24 live paper comparisons are **switched off unless you ask for them**. To have them for one session, set `APEX_SHADOW24=1` in the same window before the start (PowerShell: `$env:APEX_SHADOW24 = "1"`). Then open **Other books → Shadow books today → [Compare 24 after costs](http://127.0.0.1:8780/shadow-24)** and confirm the report is current, processed frames are increasing and the data guard is clear. The raised thread level for the engine and the feed is switched off in the same way and is asked for with `APEX_THREAD_BOOST=1`. Neither has run in a live session yet. See [Doc 214](docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md) for why, [Doc 211](docs/211_LIVE_SHADOW_COMPARISON_28DEC.md) for the accounting and [Doc 212](docs/212_WINDOWS_LAUNCH_AND_SHADOW_CHECKS_28DEC.md) for the Windows checks.
@@ -95,7 +95,7 @@ apex/feed_core.py      the one packet parser    apex/table.py         shared-mem
 apex/engine_main.py    engine loop              apex/engine/          flow, domino, levels, paper, learning
 apex/greeks.py         Black-76, IV, Greeks     apex/gateway.py + static/   dashboard
 data/                  ticks, paper books, trades CSVs, learning state, logs
-secrets/               Breeze profiles (local only)
+secrets/               Breeze profiles (the default profile is tracked)
 docs/                  the design: master design, decision log (D-001…D-053), open questions, team memos
 tests/test_core.py     offline checks:  python tests\test_core.py
 ```
