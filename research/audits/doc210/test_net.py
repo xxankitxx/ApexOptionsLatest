@@ -37,6 +37,38 @@ class NetTests(unittest.TestCase):
         self.book = paper.Book("signal", {}, DAY)
         self.cash = NetLedger(DAY)
 
+    def test_print_and_full_size_bid_peaks_are_separate_and_never_set_cash(self):
+        b, ledger = self.book, self.cash
+        b.pos = signal()
+        ledger.update(b, frame())
+        for i, bid, ask, depth in [(1, 112., 115., True), (2, 116., 123., False), (3, 145., 155., True)]:
+            ctx = frame(NOW+i, bid, ask, depth=depth)
+            ctx["by_key"][KEY]["ltt"] = NOW+i
+            if i == 3:
+                ctx["blackout"] = {"on": True}
+            ledger.update(b, ctx)
+        b.trades.append(dict(b.pos, t_out=NOW+4, exit=95.))
+        b.pos = signal(NOW+4)
+        ledger.update(b, frame(NOW+4, 95., 100.))
+        t = ledger.trades[0]
+        peaks = t["observed_peaks"]
+        self.assertEqual((peaks["print"]["price"], peaks["print"]["at"]), (123., NOW+2))
+        self.assertEqual(peaks["full_bid"]["at"], NOW+1)
+        self.assertTrue(111. <= peaks["full_bid"]["price"] < 112.)
+        self.assertGreater(peaks["full_bid"]["indicative_net"], 0.)
+        self.assertLess(t["net_rs"], 0.)
+        self.assertEqual(t["capital_after"], round(config.START_CAPITAL+t["net_rs"], 2))
+        # A pre-entry print in a new packet and the new exit quote are ineligible.
+        ctx = frame(NOW+5, 168., 169.)
+        ctx["by_key"][KEY]["ltt"] = NOW+3
+        ledger.update(b, ctx)
+        b.trades.append(dict(b.pos, t_out=NOW+6, exit=110.))
+        b.pos = None
+        ledger.update(b, frame(NOW+6, 110., 115., depth=True))
+        self.assertEqual(ledger.trades[1]["observed_peaks"],
+                         {"print": None, "full_bid": None, "invalid": 0})
+        json.dumps(ledger.trades, allow_nan=False)
+
     def test_independent_sizing_and_close_then_reopen_on_one_step(self):
         b, cash = self.book, self.cash
         b.pos = signal()

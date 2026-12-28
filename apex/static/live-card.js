@@ -8,7 +8,6 @@
 (function (root) {
   'use strict';
   const LIM = Object.freeze({ tag: 3, old: 60, say: 10, save: 5, bids: 6 });        // seconds. bids: on a healthy page the bids carry exchange stamps 3 to 5 s old
-  const KEEP_SOLD = true;      // after a sale the card stays with the last trade until the next signal; false: only as long as the trade view says 'sold'
   const STORE = 'apex.liveCard.v1', DASH = '–';
   // Fallback names, only until the score's own names arrive. Same nine, same order as the score's list.
   const NINE = [['evidence', 'Market evidence'], ['forecast', 'Option forecast'], ['conditions', 'Market push'], ['sidenow', 'Day direction'], ['books', 'Other books'],
@@ -37,20 +36,244 @@
   // Enough answers for a word, by the score's own least number. Not the view's `thin`: that says that three or fewer readings take a side,
   // however many answered, and such a total is a real one.
   const enough = v => num(v?.answered) && v.answered >= (root.ApexEvidence?.CALL?.min ?? 3);
-  const like = (a, b) => a == null || b == null || a === '' || b === '' || typeof a !== typeof b ? true : num(a) ? Math.abs(secs(a) - secs(b)) < 5 : a === b;
+  const like = (a, b) => a == null || b == null || a === '' || b === '' || typeof a !== typeof b ? true : num(a) ? Math.abs(secs(a) - secs(b)) < .00001 : a === b;
   const iso = e => (/^\d{4}-\d\d-\d\d/.exec(txt(e)) || [''])[0];
   // The score and the trade speak of the same option and the same purchase.
   const same = (v, t) => !!v && !!t && leg(v) !== '' && leg(v) === leg(t) && like(iso(v.expiry), iso(t.expiry)) && like(v.fill, t.fill);
-  const keyOf = t => [leg(t), iso(t.expiry), num(t.fill) ? Math.round(secs(t.fill)) : t.fill ?? ''].join('|');
-  // The view of a sold trade has no contract details any more: today's last trade, filled up with what the card saw while it was held.
+  const keyOf = t => [leg(t), iso(t.expiry), num(t.fill) ? secs(t.fill) : t.fill ?? '', txt(t.src)].join('|');
+  // A receipt is history. The market panel follows the current candidate
+  // immediately, even during the trade view's 60-second sale notice.
   function last(t, was) {
-    const r = t?.receipt; if (!r || t.status === 'held' || t.status === 'pending' || t.status === 'flat' && !KEEP_SOLD) return t;
+    if (t?.status === 'sold') return { ...t, status: 'flat', src: null, name: null, strike: null,
+      side: null, expiry: null, fill: null, lots: null, units: null, netRs: null, netPct: null, bestRs: null };
+    const r = t?.receipt;
+    if (!r || t.status !== 'closed') return t;
     const src = t.src || r.src, o = leg(t) ? t : r; if (!src || !leg(o)) return t;
-    const w1 = was && was.src === src && leg(was) === leg(o) && (!r.in || !num(secs(was.fill)) || clock(secs(was.fill)) === txt(r.in)) ? was : {};
-    if (t.status === 'flat' && w1 !== was) return t;       // this browser saw nothing of it: the next candidate is worth more than an empty card
-    return { ...t, status: t.status === 'closed' ? 'closed' : 'sold', src, name: t.name || r.name, strike: o.strike, side: o.side, netRs: t.netRs ?? r.rs, netPct: t.netPct ?? r.pct, lots: t.lots ?? w1.lots, expiry: t.expiry ?? w1.expiry, fill: t.fill ?? w1.fill, bestRs: t.bestRs ?? r.bestRs ?? w1.bestRs, tradeBackRs: t.tradeBackRs ?? r.backRs ?? null };
+    const w1 = was && was.src === src && leg(was) === leg(o) && like(was.fill, r.t_in) && (!r.in || !num(secs(was.fill)) || clock(secs(was.fill)) === txt(r.in)) ? was : {};
+    return { ...t, status: 'closed', src, name: t.name || r.name, strike: o.strike, side: o.side, netRs: t.netRs ?? r.rs, netPct: t.netPct ?? r.pct, lots: t.lots ?? w1.lots, expiry: t.expiry ?? txt(r.key).split('|')[2] ?? w1.expiry, fill: t.fill ?? r.t_in ?? w1.fill, bestRs: t.bestRs ?? r.bestRs ?? w1.bestRs, tradeBackRs: t.tradeBackRs ?? r.backRs ?? null };
   }
   const bought = (t, at) => { const f = secs(t.fill); return num(f) && f > 1e9 ? f : num(t.heldS) && num(at) ? at - t.heldS : null; };
+
+  const validPct = p => num(p) && p >= 0 && p <= 100;
+  const pct = p => +p.toFixed(1) + '%';
+  // The pair publishes observed win rates. Its model_p and the score are never substitutes.
+  function odds(t, wall, age) {
+    const w = t?.chance, b = w?.band, p = w?.p_show ?? w?.p;
+    const ref = ['entry reference', 'book record'].includes(w?.source), pair = w?.basis === 'pair';
+    const label = ref ? 'First minute · book wins' : pair ? 'Similar trades ending in profit' : 'Ends in profit · estimate';
+    const base = { label, value: DASH, why: '', note: '' };
+    const unavailable = why => ({ ...base, label: 'Ends in profit · unavailable', why });
+    if (!w) return unavailable('No probability published for this trade');
+    if (w.source === 'unavailable' || !validPct(p)) return unavailable(txt(w.reason) || 'No valid estimate');
+    if (state(t.state) !== 'live' || age == null || age > 5) return unavailable('Waiting for a fresh trade price');
+    const elapsed = num(w.at) && num(wall) ? wall - w.at : null;
+    if (elapsed == null || elapsed < -2 || elapsed > 5 || num(w.age) && w.age < 0) return unavailable('Waiting for a fresh probability update');
+    if (w.method === 'summit_net_v1' && t.heldS > 1800) return unavailable('Beyond the 30-minute validation window');
+    const sample = (wins, n) => Number.isInteger(n) && n > 0 && Number.isInteger(wins) && wins >= 0 && wins <= n ? wins + ' of ' + n + ' won' : '';
+    const stamp = clock(w.at), range = validPct(b?.low) && validPct(b?.high) && b.low <= b.high ? 'range ' + Math.round(b.low) + '–' + Math.round(b.high) + '%' : '';
+    if (ref) {
+      if (w.source === 'entry reference' && t.heldS > 60) return unavailable('Waiting for the first held estimate');
+      return { label, rate:p, value: pct(p), why: [sample(w.book_won, w.book_n), w.last ? 'through ' + day(w.last) : 'historical'].filter(Boolean).join(' · '), note: 'Book reference only · ' + stamp };
+    }
+    if (pair && (w.source !== 'held estimate' || !sample(b?.won, b?.n) || b.n < 25 || !Number.isInteger(b.days) || b.days < 15))
+      return unavailable('Insufficient comparable trades or days');
+    const count = pair ? sample(b.won, b.n) : b?.n > 0 ? b.n + ' historical trades' : 'Historical model';
+    return { label, rate:p, low:range ? b.low : null, high:range ? b.high : null, value: pct(p), why: [count, b?.days > 0 ? b.days + ' days' : '', range].filter(Boolean).join(' · '),
+      note: [stamp, pair ? 'Pair · top bid' : txt(w.source), w.clipped ? 'input capped' : ''].filter(Boolean).join(' · ') };
+  }
+
+  // Compare the displayed contributions, never add a second stock or book vote.
+  // Retain at most one observation per second, for just this exact purchase.
+  function comparisons() {
+    let key = '', samples = [], prior = null, lastAt = null;
+    return (m, id, at, fresh) => {
+      if (key !== id || !fresh || !num(at) || lastAt !== null && (at < lastAt || at - lastAt > 5)) {
+        key = id; samples = []; prior = lastAt = null;
+      }
+      if (!fresh || !num(at)) return null;
+      const points = m.tiles.map(x => x.points);
+      if (lastAt !== at) {
+        const prev = samples.at(-1);
+        const row = { at, points, total: parse(m.total) };
+        if (prev && Math.floor(prev.at) === Math.floor(at)) samples[samples.length-1] = row;
+        else samples.push(row);
+        while (samples.length && at - samples[0].at > 65) samples.shift();
+        prior = null;
+        for (const s of samples) { if (s.at > at - 60) break; prior = s; }
+        lastAt = at;
+      }
+      if (!prior) return null;
+      const from = prior.points;
+      if (points.some((x,i) => num(x) !== num(from[i]))) return { coverage: true };
+      const delta = parse(m.total) - prior.total;
+      const changes = points.map((n,i) => num(n) ? n - from[i] : 0);
+      const biggest = changes.reduce((ix,d,i) => (delta ? d * Math.sign(delta) > changes[ix] * Math.sign(delta) : Math.abs(d) > Math.abs(changes[ix])) ? i : ix, 0);
+      return { delta, from: prior.total, changes, biggest, was: from[biggest] };
+    };
+  }
+
+  const unitsOf = n => inr.format(n) + ' units';
+  function saleDisplay(t, v, M, priceLive, sameTrade) {
+    const quote = sameTrade ? v.sale : null, age = quote?.ageMs;
+    // 28 Dec: healthy bids carry stamps 3 to 5 s old (LIM.bids). A 3 s limit took the figure away every six seconds.
+    const current = priceLive && num(age) && age >= 0 && age <= 1000 * LIM.bids;
+    const complete = quote && num(t.units) && quote.of === t.units && quote.units === t.units && t.units > 0;
+    // Never more than the price now would leave after the charge of selling: bids a few seconds old can flatter.
+    const cap = sameTrade && num(t.netRs) && num(v.cost?.sell) ? t.netRs - v.cost.sell : null;
+    const sale = current && complete && num(quote.net) ? (cap == null ? quote.net : Math.min(quote.net, cap)) : null;
+    const tag = !priceLive ? (M?.tag || 'Price paused') : !quote ? 'Awaiting bids' : !current ? 'Bids out of date' :
+      !complete && num(quote.units) && quote.of === t.units ? 'Bids for ' + inr.format(quote.units) + ' of ' + inr.format(quote.of) :
+      sale == null ? 'Full exit unknown' : '';
+    const mark = num(t?.netRs) ? rs(t.netRs) + (num(t.netPct) ? ' (' + sg(+t.netPct.toFixed(1)) + '%)' : '') : DASH;
+    // A best that never paid its costs (tradeBackRs null) is a loser, not a gain given back.
+    const peak = num(t.tradeBackRs) && num(t.bestRs) && t.bestRs > 0 ? t.bestRs : null;
+    const back = peak ? Math.max(0, t.tradeBackRs) : null;
+    const lost = back == null ? '' : back < .5 ? 'At peak' : back >= peak ? 'All gains gone' :
+      'Gave back ' + rs(back).slice(1) + ' (' + Math.min(99,Math.round(100 * back / peak)) + '%)';
+    return { label:'IF SOLD · AFTER FEES', text:sale == null ? DASH : rs(sale), tag,
+      tone:sale == null || !Math.round(sale) ? 'even' : sale > 0 ? 'for' : 'against',
+      tip: sale == null ? 'No fresh, priced bid for the entire position. The last traded price cannot establish a full sale.' :
+        'Latest estimate for ' + unitsOf(t.units) + ' at observed bids, after both fees. A paper estimate, not a guaranteed fill.',
+      a: sale == null ? 'No current full-size estimate' : (quote.est ? 'Estimated entry' : 'Paper estimate') + ' · ' + unitsOf(t.units),
+      b: 'Last price P&L ' + mark + ' before exit fee',
+      peak: peak ? 'Peak before exit fee ' + rs(peak) : 'No positive peak recorded', lost,
+      fraction: back == null ? null : Math.max(0, Math.min(1, 1 - back / peak)),
+      cost: M.d };
+  }
+
+  function brief(m, t, comp, fresh, priceLive, stopRs) {
+    const held = m.status === 'held', flat = m.status === 'flat';
+    const out = { headline:'Waiting for a current reading', change:'', guard:'', guardMore:'', tone:'', riskTone:'' };
+    if (m.status === 'closed' || m.final) return { ...out, headline:'Session complete', change:'The remaining figures are historical.', guard:'No open trade' };
+    if (!held) {
+      const available = m.waits.filter(w=>!w.used && num(w.points)).sort((a,b)=>a.points-b.points);
+      const next = available[0];
+      if (!flat) {
+        out.headline = 'Signal pending';
+        out.change = 'Waiting for the account to confirm the purchase.';
+      } else if (t?.buysFrom) {
+        out.headline = 'Buys from ' + t.buysFrom;
+        out.change = 'Market readings can change before entry.';
+      } else if (t?.buysOpen === false) {
+        out.headline = 'No new orders'; out.change = txt(t.why) || 'The entry window is closed.';
+      } else if (fresh) {
+        out.headline = 'Watching ' + m.leg;
+        out.change = m.word === 'TAKE' ? 'The score favours entry. The account is still flat.' :
+          m.word === 'STAY AWAY' ? 'More evidence opposes this option than supports it.' : 'The account is waiting for a trading signal.';
+      } else out.change = 'No current candidate confirmed.';
+      out.guard = 'What the books need';
+      out.guardMore = next && t?.buysOpen !== false && state(t?.state) === 'live' ?
+        [next.name, next.side, next.text].filter(Boolean).join(' · ') :
+        (m.waits.length && m.waits.every(w=>w.used) ? 'Both books are done for today.' : 'Waiting for an eligible setup.');
+    } else {
+      if (m.selling) { out.headline = 'Exit pending'; out.change = 'The account is waiting for a sale price.'; }
+      else if (!fresh) out.change = 'The latest score is unconfirmed. Earlier points may still be visible.';
+      else if (comp?.coverage) {
+        out.headline = 'The readings changed'; out.change = 'Different inputs counted a minute ago. The totals are not directly comparable.';
+      } else if (comp) {
+        out.headline = comp.delta ? 'Score ' + (comp.delta > 0 ? 'up ' : 'down ') + Math.abs(comp.delta) + ' in 1 min' : 'Score unchanged over 1 min';
+        const ix = comp.biggest, leader = m.tiles[ix];
+        out.change = comp.changes[ix] ? leader.name + ' moved from ' + sg(comp.was) + ' to ' + sg(leader.points) + ' points.' : 'The same readings contributed the same points.';
+        out.tone = comp.delta > 0 ? 'for' : comp.delta < 0 ? 'against' : '';
+        if (m.event?.kind === 'change') {
+          out.change = out.headline + (comp.changes[ix] ? ' · ' + leader.name + ' ' + sg(comp.was) + ' → ' + sg(leader.points) : '');
+          out.headline = m.event.symbol + (m.event.tone === 'for' ? ' now supports this trade' : ' turned against this trade');
+          out.tone = m.event.tone;
+        }
+      } else {
+        out.headline = m.event?.kind === 'change' ? m.event.symbol + (m.event.tone === 'for' ? ' now supports this trade' : ' turned against this trade') : 'Since purchase';
+        out.change = m.range && num(parse(m.total)) ? 'Score is ' + (m.range.high === parse(m.total) ? 'at its observed high.' :
+          (m.range.high - parse(m.total)) + ' points below its observed high.') : 'Collecting the first comparable minute.';
+        if (m.event?.kind === 'change') out.tone = m.event.tone;
+      }
+      out.guard = 'Exit conditions';
+      if (!priceLive) out.guardMore = 'Current distance to the exit is unavailable.';
+      else if (t.stopEst || onNifty(t)) {
+        const level = onNifty(t) ? t.stop : t.stopNifty;
+        out.guard = num(level) ? 'Nifty stop ' + px(level) : 'Estimated stop level';
+        out.guardMore = 'The option price at that level is uncertain.';
+      } else if (num(t.stop) && num(t.now)) {
+        const space = +(t.now - t.stop).toFixed(2);
+        const name = t.stopKind === 'floor' ? 'floor' : 'stop';
+        out.guard = space > 0 ? '₹' + px(space) + ' above ' + name : 'At or below ' + name;
+        out.guardMore = num(stopRs) ? 'At ₹' + px(t.stop) + ', estimated net ' + rs(stopRs) + ' if filled there.' :
+          'Trigger ₹' + px(t.stop) + ' · fill price may differ.';
+        if (m.near === 'stop' || m.near === 'lock' || space <= 0) out.riskTone = 'against';
+      } else out.guardMore = 'No fixed premium stop reported.';
+      if (m.selling) { out.guard = 'Waiting for fill'; out.guardMore = 'The position is still open.'; }
+    }
+    if (fresh) {
+      const ranked = m.tiles.filter(q=>num(q.points) && q.points !== 0).sort((a,b)=>b.points-a.points);
+      const pos = ranked.find(q=>q.points > 0), neg = ranked.at(-1)?.points < 0 ? ranked.at(-1) : null;
+      out.for = pos ? pos.name + ' ' + sg(pos.points) : 'No positive points';
+      out.against = neg ? neg.name + ' ' + sg(neg.points) : 'No negative points';
+    }
+    return out;
+  }
+
+  // Keep the observed extrema independent of the chart's settled change baseline.
+  // Only the same instrument, originating book and exact purchase can restore a range.
+  const rangeKey = t => {
+    const key = t?.instrument || t?.key, fill = secs(t?.t_in ?? t?.fill);
+    return txt(key) && txt(t.src) && fill > 1e9 ? JSON.stringify([key, t.src, fill]) : null;
+  };
+  function ranges(storage) {
+    const prefix = 'apex.observedRanges.v1';
+    let store = storage, dirty = false, saved = -Infinity, active = null;
+    const cache = new Map();
+    function valid(r) {
+      return r && num(r.from) && num(r.at) && r.from <= r.at && num(r.low) && num(r.high) && r.low >= -100 && r.low <= r.high && r.high <= 100 &&
+        [r.highAt, r.lowAt].every(x => num(x) && x >= r.from && x <= r.at);
+    }
+    try {
+      if (store === undefined) store = root.localStorage;
+      const rows = JSON.parse(store?.getItem(prefix) || '[]');
+      if (Array.isArray(rows)) for (const item of rows.slice(-48)) {
+        if (Array.isArray(item) && txt(item[0]) && valid(item[1])) cache.set(item[0], item[1]);
+      }
+    } catch { /* browser storage unavailable */ }
+    const save = () => {
+      if (!dirty || !store) return;
+      try { store.setItem(prefix, JSON.stringify([...cache])); dirty = false; } catch { /* session only */ }
+    };
+    function get(t) {
+      const row = cache.get(rangeKey(t)), fill = secs(t?.t_in ?? t?.fill), end = secs(t?.t_out);
+      if (!row || row.at > 4e10 || row.from < fill || row.at > (end ?? Infinity) || isoDay(row.at) !== isoDay(fill)) return null;
+      return { high: row.high, low: row.low, highAt: clock(row.highAt), lowAt: clock(row.lowAt), from: clock(row.from),
+        priceHigh: num(row.priceHigh) ? row.priceHigh : null, priceLow: num(row.priceLow) ? row.priceLow : null };
+    }
+    function track(t, line, now, reading) {
+      const k = rangeKey(t), fill = secs(t?.t_in ?? t?.fill), end = secs(t?.t_out);
+      if (k !== active || t?.t_out && dirty) { save(); saved = -Infinity; active = k; }
+      if (!k) return null;
+      let r = cache.get(k);
+      // Recover an existing chart from the previous UI only if it matches this purchase.
+      if (!r && line?.start && line.hi && line.lo && line.start.at >= fill && line.at <= (end ?? Infinity) && Math.abs(line.tin - fill) < .001) {
+        const old = { from: line.start.at, high: line.hi.v, highAt: line.hi.at, low: line.lo.v, lowAt: line.lo.at, at: line.at };
+        if (valid(old)) { r = old; dirty = true; }
+      }
+      if (reading && reading.at >= fill && reading.at >= (r?.at ?? fill) && num(reading.v) && Math.abs(reading.v) <= 100) {
+        const { at, v } = reading;
+        if (!r) { r = { from: at, high: v, low: v, highAt: at, lowAt: at, at }; dirty = true; }
+        if (v > r.high) { r.high = v; r.highAt = at; dirty = true; }
+        if (v < r.low) { r.low = v; r.lowAt = at; dirty = true; }
+        r.at = at;
+      }
+      if (r && !t.t_out) {
+        if (num(t.premiumHigh) && t.premiumHigh > (r.priceHigh ?? 0)) { r.priceHigh = t.premiumHigh; dirty = true; }
+        if (num(t.premiumLow) && t.premiumLow > 0 && t.premiumLow < (r.priceLow ?? Infinity)) { r.priceLow = t.premiumLow; dirty = true; }
+      }
+      if (r && dirty) {
+        cache.set(k, r);
+        if (cache.size > 48) cache.delete(cache.keys().next().value);
+        if (now - saved >= LIM.save || end) { save(); saved = now; }
+      }
+      return get(t);
+    }
+    return { get, track, save };
+  }
+  let visibleRanges = null;
+  const tradeRange = t => visibleRanges?.get(t) || null;
 
   // The rows whose points make the printed total: all that carry points, or only those answering now. No match: null.
   function parts(rows, shown) {
@@ -86,7 +309,7 @@
     m.near = held && t?.near === 'stop' ? locked(t) ? 'lock' : 'stop' : held && t?.near === 'target' ? 'target' : '';
     // What happens there, and at which price. A Nifty level is named as one: the option's price at it is only an estimate.
     const exit = !m.near ? '' : m.near === 'target' ? num(t.target) ? (onNifty(t) ? 'NIFTY ' : '') + px(t.target) : num(t.targetNifty) ? 'NIFTY ' + px(t.targetNifty) : '' : !num(t.stop) ? '' : onNifty(t) ? 'NIFTY ' + px(t.stop) : t.stopEst && num(t.stopNifty) ? 'NIFTY ' + px(t.stopNifty) : px(t.stop);
-    m.nearText = !m.near ? '' : { stop: '⚠ NEAR STOP', lock: '◆ PROFIT LOCKED', target: '◎ NEAR TARGET' }[m.near] + (exit ? ' · SELLS AT ' + exit : '');
+    m.nearText = !m.near ? '' : { stop: '⚠ NEAR STOP', lock: '◆ NEAR FLOOR', target: '◎ NEAR TARGET' }[m.near] + (exit ? ' · TRIGGER ' + exit : '');
 
     // ---- the score: this option's own, or the last one of this purchase, or nothing
     let s = null, sAge = null, dated = false;
@@ -95,6 +318,9 @@
     else if ((held || done) && c.kept) { s = c.kept; dated = true; }
     const vs = pre || !v0 ? 'waiting' : state(v0.state), hard = !!s && !done && (dated || sAge > LIM.old || vs === 'old' || vs === 'failed'), paused = !!s && !done && !hard && vs === 'paused';
     const aged = !!s && !done && !hard && sAge >= LIM.tag;
+    // The current clock can keep moving while the quote guard pauses the score.
+    m.lastScore = !!s && (paused || hard || aged);
+    if (m.lastScore && st === 'flat' && leg(o)) m.lots = 'last candidate';
     m.total = s ? txt(s.shown) || sg(Math.round(s.total) + 0) : DASH; m.num = s ? s.total : null;
     m.tone = s && !done && ['for', 'split', 'against'].includes(s.tone) ? s.tone : 'none';      // 'none' from the score: old, or too few answers. After the sale the colour belongs to the result
     m.hollow = hard; const icon = { for: '▲ ', split: '◆ ', against: '▼ ', none: '' }[m.tone], when = s ? clock(secs(s.at)) : '';
@@ -122,10 +348,24 @@
       if (inTotal) { put(r.points, hard); if (!done && !hard && (rs1 === 'old' || rs1 === 'paused') && age1 != null) out.sub = ago(age1) + ' old'; }
       else if (!done && rs1 !== 'none' && (r && num(r.points) || was && s)) {      // its last answer, not in the total: neutral, no share of the bar
         const own = r && num(r.points), a2 = own ? age1 : Math.max(0, c.now - was.at);
-        put(own ? r.points : was.p, hard); out.wait = !hard; out.bar = 0; out.sub = 'waiting' + (a2 >= 1 ? ' · ' + ago(a2) : '');
+        const last = Math.round(own ? r.points : was.p) + 0;
+        // Excluded history keeps its sign and age, without a live directional arrow.
+        out.previous = last; out.text = 'Last ' + sg(last); out.hollow = hard; out.wait = !hard;
+        out.hint = 'Excluded' + (a2 >= 1 ? ' · ' + ago(a2) : '');
+        out.sub = 'waiting' + (a2 >= 1 ? ' · ' + ago(a2) : '');
       } else out.sub = shut && !done ? '' : !held && !done && !blank && HELD_ONLY.has(id) ? 'after the buy' : done ? s ? 'no answer' : '' : rs1 === 'none' ? 'not now' : rs1 === 'failed' ? 'not working' : '';      // no answer yet, or no total kept: the dash. It is said once, under the word of the total
       if (!inTotal && !hard && !done && num(r?.waitS)) out.sub = 'ready in ' + Math.max(1, Math.round(r.waitS)) + ' s';
-      out.say = (out.wait ? 'Its last answer. It does not count until it answers again. ' : '') + txt(r?.say);
+      out.points = inTotal ? r.points : null;
+      const neutral = inTotal && r.points === 0, rounded = neutral && num(r.value) && r.value !== 0;
+      const meaning = ['Levels, stocks, flow', 'Premium outlook', 'Index pressure', 'Session trend', 'Peer positions',
+        'Call vs put', 'Premium strength', 'Prior loss rates', 'Nifty outlook'][i];
+      out.hint = num(out.previous) ? (num(r?.waitS) && !hard ? 'Excluded · ' + out.sub : out.hint) :
+        out.sub || (rounded ? (r.value > 0 ? 'Slightly for' : 'Slightly against') : txt(r?.hint)) ||
+        (neutral ? 'Neutral' : inTotal ? meaning : !held && HELD_ONLY.has(id) ? 'After the buy' : 'Awaiting data');
+      out.say = [inTotal ? rounded ? 'Weak ' + (r.value > 0 ? 'support' : 'opposition') + ' rounded to zero points.' :
+        neutral ? 'Neutral reading. Counts as zero.' : sg(r.points) + ' points in the total.' :
+        out.wait ? 'Previous reading. Excluded until it updates.' : 'Excluded from the total.',
+        txt(r?.say) || meaning, out.sub].filter(Boolean).join(' ');
       return out;
     });
 
@@ -167,15 +407,36 @@
     m.pane = held || done ? 'line' : 'skips'; m.final = done;
     const o2 = !held && !done && !shut && c.other && (!wait || c.other.of === m.leg) ? c.other : null, o3 = o2 && o2.age >= LIM.tag;
     m.other = o2 && !early ? { leg: leg(o2), text: (o3 ? '' : { for: '▲ ', split: '◆ ', against: '▼ ' }[o2.tone] || '') + txt(o2.shown), more: o3 ? ago(o2.age) + ' old' : txt(o2.word), tone: o3 ? 'none' : o2.tone } : { leg: '', text: DASH, more: shut || early ? '' : 'waiting', tone: 'none' };
-    m.foot = t?.receipt && done ? txt(t.receipt.text) : ''; m.footMore = t?.receipt && done ? txt(t.receipt.detail) : '';
+    const receipt = t?.receipt && (done || st === 'flat');
+    const protection = num(t?.floor) ? ' · Floor ' + px(t.floor) :
+      num(t?.floorArms) ? ' · Lock not armed · needs ' + paisaUp(t.floorArms) : '';
+    m.foot = held ? 'Premium since buy · High ' + (num(t?.premiumHigh) ? px(t.premiumHigh) : DASH) +
+      ' · Low ' + (num(t?.premiumLow) ? px(t.premiumLow) : DASH) + ' · observed' + protection :
+      // 28 Dec evening: the card returns to the market at once after a sale, so the sold trade's best and what it gave back stand here
+      receipt ? txt(t.receipt.text) + (num(t.receipt.bestRs) && num(t.receipt.backRs) && Math.round(t.receipt.backRs) > 0 ? ' · best ' + rs(t.receipt.bestRs) + ' ▼ ' + fell(t.receipt.backRs, t.receipt.bestRs) : '') : '';
+    m.footMore = held ? 'Observed option prices for this purchase. Includes engine samples and fresh prices seen in this tab. Brief prints can be missed.' :
+      receipt ? txt(t.receipt.detail) : '';
     m.small = small(pre ? null : v0, t, held, done, shut, m.leg, blank, c.vAge);      // the levels and the market stay while the total waits
-    m.proof = held || done ? 'Not proven · sells nothing' : 'Not proven · buys nothing';
+    const event = mine && held && vs === 'live' && !hard && !paused && ts === 'live' && c.vAge <= 5 && tAge != null && tAge <= 5 ? v.stockEvent : null;
+    m.event = event && num(event.at) && num(event.ageMs) && num(secs(t?.fill)) && event.at >= secs(t.fill) &&
+      num(event.validUntil) && event.validUntil >= c.wall && ['for', 'against'].includes(event.tone) ? event : null;
+    m.stockWait = mine && ts === 'live' && vs === 'live' && c.vAge <= 5 && num(v?.stocks?.ageMs) && v.stocks.ageMs <= 10000 ?
+      txt(v.stocks.line) || 'No material move reported' : 'Waiting for fresh stock data';
+    m.odds = held ? odds(t, c.wall, tAge) : null;
+    m.race = held && t?.entryRace ? 'At entry · +20% first ' + pct(t.entryRace.target) + ' · stop first ' + pct(t.entryRace.stop) +
+      (num(t.entryRace.minutes) && t.entryRace.minutes > 0 ? ' in ' + Math.round(t.entryRace.minutes) + ' min' : '') +
+      (t.entryRace.guide ? ' · outside history' : '') : '';
+    m.quote = held ? num(t?.bid) && num(t?.ask) && t.bid > 0 && t.ask >= t.bid && ts === 'live' && tAge != null && tAge <= 5 ?
+      'Bid ₹' + px(t.bid) + '  ·  Ask ₹' + px(t.ask) : 'Awaiting fresh bid / ask' : '';
+    m.print = held && num(t?.now) ? '₹' + px(t.now) : DASH;
+    m.printAt = held && num(t?.at) ? (tTag || ts !== 'live' ? 'Last seen ' : 'Price update ') + clock(secs(t.at)) : 'Waiting for price';
+    m.proof = 'Score points · + supports · − opposes · 0 adds nothing · – excluded';
     // ---- the header light: the worse of the two
     const bad = tHard || hard || pre && tAge > LIM.old, pause = held && (ts === 'paused' || paused) || !held && vs === 'paused' && !done && !shut;
     m.fresh = shut || done ? 'Final' : bad ? 'OLD' : pause && !early ? 'PAUSED' : blank || early && !pre && vs !== 'live' ? 'WAITING' : tGone ? 'AGE UNKNOWN' : aged || tTag ? ago(Math.max(aged ? sAge : 0, tTag ? tAge : 0)) + ' old' : 'Live';
     m.freshTone = shut || done ? 'done' : m.fresh === 'Live' ? 'live' : 'old';
     // ---- said aloud only when one of these words changes, never with the figures
-    m.say = [m.own.slice(2).toLowerCase(), m.name, held || wait || done ? m.leg : '', s && !hard && !paused && !done && !selling && txt(s.word) ? txt(s.word).toLowerCase() : hard ? 'score is old' : paused ? 'score is paused' : '', m.near ? 'near the ' + (m.near === 'lock' ? 'profit lock' : m.near) : ''].filter(Boolean).join(', ');
+    m.say = [m.own.slice(2).toLowerCase(), m.name, held || wait || done ? m.leg : '', s && !hard && !paused && !done && !selling && txt(s.word) ? txt(s.word).toLowerCase() : hard ? 'score is old' : paused ? 'score is paused' : '', m.near ? 'near the ' + (m.near === 'lock' ? 'floor trigger' : m.near) : ''].filter(Boolean).join(', ');
     return m;
   }
   // Zero points: the Pullback is then inside its buying zone (not yet a signal), the Opening range at its price.
@@ -191,7 +452,7 @@
     const stock = over ? '' : txt(v?.stocks?.line), orders = over ? '' : txt(v?.queue?.line), long = stock.length > 40, two = stock.length > 60;
     const sAge = num(v?.stocks?.ageMs) ? v.stocks.ageMs / 1000 : vAge, stale = stock && !/^(Waiting|Cash market closed)/.test(stock) && num(sAge) && sAge >= LIM.say ? ' · ' + ago(sAge) + ' old' : '';   // its own age when the score gives it, else the score's
     return [done && !over ? { label: 'BEST SCORE NOW, NOT BOUGHT', text: next ? `${txt(v.shown)} ${leg(v)}` : cand ? leg(v) : 'Waiting', more: next ? txt(v.word) : cand ? 'waiting for answers' : '', tone: '', tip: '' } :
-      !held ? { label: 'LAST TRADE', text: r && num(r.rs) ? rs(r.rs) : blank ? 'Waiting' : 'None yet today', more: r ? leg(r) : '', tone: sign(r?.rs), tip: r ? txt(r.text) + ' · ' + txt(r.detail) : '' } : { label: 'BOOKED TODAY' + dayBack(t).replace('Day best', ' · BEST'), text: day1, more: won(t), tone: sign(t?.today?.rs), tip: dayBack(t) ? `Closed trades only, after charges. The best total was at ${txt(t.dayBestAt).slice(0, 5)}. The trade held now is not in it.` : '' },
+      !held ? { label: 'LAST TRADE', text: r && num(r.rs) ? rs(r.rs) : blank ? 'Waiting' : 'None yet today', more: r ? leg(r) + (num(r.pct) ? ' · ' + sg(+r.pct.toFixed(1)) + '%' : '') : '', tone: sign(r?.rs), tip: r ? txt(r.text) + ' · ' + txt(r.detail) : '' } : { label: 'BOOKED TODAY' + dayBack(t).replace('Day best', ' · BEST'), text: day1, more: won(t), tone: sign(t?.today?.rs), tip: dayBack(t) ? `Closed trades only, after charges. The best total was at ${txt(t.dayBestAt).slice(0, 5)}. The trade held now is not in it.` : '' },
       { label: 'FUTURES LEVELS' + (num(lv?.price) && !over ? ' · NOW ' + inr.format(Math.round(lv.price)) : ''), text: over ? 'Market reading ended' : room || (lv ? 'No level near' : 'Waiting for the levels'), more: over ? '' : age.slice(3), tone: '', tip: txt(lv?.line) },
       { label: 'MARKET' + (v?.stocks?.line && !over && leg(v) && leg(v) !== on ? ' FOR ' + leg(v) : '') + stale, text: over ? 'Market reading ended' : stock || 'Waiting for the stocks', more: two ? '' : orders + (!stale && num(vAge) && vAge >= LIM.say && orders && !/^Waiting/.test(orders) ? ' · ' + ago(vAge) + ' old' : ''), long, tone: '', tip: [stock, two && orders].filter(Boolean).join(' · ') }];
   }
@@ -217,7 +478,7 @@
   function rail(t, even = null, net = null, stopRs = null) {
     if (!t) return { marks: [], now: null, nowText: 'Waiting for the trade', left: '', right: '' };
     const index = onNifty(t), kind = index ? 'NIFTY ' : '';
-    const lock = locked(t), stop = num(t.stop) ? `${lock && t.stopKind === 'floor' ? 'PROFIT LOCK' : 'STOP'} ${t.stopEst ? 'about ' : ''}${kind}${px(t.stop)}${t.stopEst && num(t.stopNifty) ? ' · NIFTY ' + px(t.stopNifty) : ''}${num(stopRs) && !index && !t.stopEst ? ' · ' + rs(stopRs) : ''}` : 'STOP not set yet';
+    const lock = locked(t), stop = num(t.stop) ? `${lock && t.stopKind === 'floor' ? 'FLOOR TRIGGER' : 'STOP'} ${t.stopEst ? 'about ' : ''}${kind}${px(t.stop)}${t.stopEst && num(t.stopNifty) ? ' · NIFTY ' + px(t.stopNifty) : ''}${num(stopRs) && !index && !t.stopEst ? ' · ' + rs(stopRs) : ''}` : 'STOP not set yet';
     const out = { index, marks: [], left: lock ? '' : stop,
       right: num(t.target) ? `TARGET ${kind}${px(t.target)}` : num(t.targetNifty) ? `TARGET NIFTY ${px(t.targetNifty)}${num(t.niftyToTarget) ? Math.round(t.niftyToTarget) > 0 ? ' · ' + away(t.niftyToTarget) : ' · reached' : ''}` : 'NO FIXED TARGET', now: null, nowText: num(t.now) ? 'NOW ' + px(t.now) : 'NOW ' + DASH };
     const lv = [['PAID', t.paid, 'PAID ' + px(t.paid)], lock ? ['LOCK', t.stop, stop] : ['FLOOR', t.floor, 'FLOOR ' + px(t.floor)]].filter(x => num(x[1]) && x[1] > 0);
@@ -246,19 +507,33 @@
 <p class="lc-sr" role="status" aria-live="polite"></p>
 <div class="lc-head"><h2 class="lc-name"></h2><span class="lc-own"></span><span class="lc-fresh"><i aria-hidden="true"></i><span class="lc-freshw"></span></span></div>
 <div class="lc-line"><b class="lc-leg"></b><span class="lc-lots"></span><span class="lc-near"></span><span class="lc-time"></span></div>
+<div class="lc-brief">
+  <div class="lc-news"><small>What changed</small><strong class="lc-title"></strong><span class="lc-reason"></span></div>
+  <div class="lc-topVotes"><small>Strongest score drivers</small><strong class="lc-favour"></strong><strong class="lc-oppose"></strong></div>
+  <div class="lc-check"><small>What to watch</small><strong class="lc-guard"></strong><span class="lc-guardMore"></span></div>
+</div>
 <div class="lc-body">
-<div class="lc-score"><div class="lc-cap"><small>TOTAL SCORE</small><span class="lc-sum"><b class="lc-plus"></b><i>−</i><b class="lc-minus"></b><i>=</i></span></div>
+<div class="lc-score"><div class="lc-cap"><small class="lc-scorelabel">TOTAL SCORE</small><span class="lc-sum"><b class="lc-plus"></b><i>−</i><b class="lc-minus"></b><i>=</i></span></div>
 <div class="lc-big"><b class="lc-total"></b><div class="lc-says"><span class="lc-word"><i aria-hidden="true"></i><span class="lc-wtext"></span><span class="lc-alt"></span></span><span class="lc-count"></span><span class="lc-note"></span></div></div>
 <div class="lc-scale" aria-hidden="true"><s></s><s></s><u></u><div class="lc-at"><i></i></div></div><div class="lc-ends" aria-hidden="true"><span>−100</span><span>0</span><span>+100</span></div></div>
 <div class="lc-mid"><div class="lc-trail"></div><div class="lc-skips"><small>THE OTHER SIDE</small><div class="lc-other"><b></b><strong></strong><span></span></div><small class="lc-skhead"></small>${'<p><b></b><span></span></p>'.repeat(2)}</div></div>
-<div class="lc-money"><div class="lc-cap"><small class="lc-mlabel"></small><span class="lc-mtag"></span></div><b class="lc-rs"></b><div class="lc-pct"><b class="lc-ma"></b><span class="lc-mb"></span></div><span class="lc-mc"></span><span class="lc-md"></span></div>
+<div class="lc-money"><div class="lc-cap"><small class="lc-mlabel"></small><span class="lc-mtag"></span></div><b class="lc-rs"></b><span class="lc-estimate"></span><div class="lc-back"><div><b class="lc-peak"></b><b class="lc-surrendered"></b></div><u aria-hidden="true"><i class="lc-retained"></i></u></div><div class="lc-pct"><b class="lc-ma"></b><span class="lc-mb"></span></div><span class="lc-mc"></span><span class="lc-md"></span></div>
 </div>
 <div class="lc-low"><div class="lc-rail"><div class="lc-now"><b></b></div><div class="lc-bar" aria-hidden="true"><u></u><div class="lc-mk"><i></i></div><div class="lc-mk"><i></i></div><div class="lc-mk lc-even"><i></i></div><div class="lc-mk lc-mnow"><i></i></div></div>
 <div class="lc-labels"><span class="lc-stop"></span><span class="lc-l"></span><span class="lc-l"></span><span class="lc-target"></span></div></div>
 <div class="lc-waits">${'<p><b></b><em></em><span></span></p>'.repeat(2)}</div></div>
-<div class="lc-foot"><span class="lc-receipt"></span><span class="lc-proof"></span></div>
+<section class="lc-focus" aria-label="Held contract">
+  <div class="lc-market"><small class="lc-printAt"></small><b class="lc-print"></b><span class="lc-paidHere"></span><span class="lc-quote"></span></div>
+  <div class="lc-odds"><small class="lc-outcome"></small><div><b class="lc-rate"></b><span class="lc-sample"></span></div><div class="lc-oddsBar" aria-hidden="true"><i class="lc-oddsBand"></i><u class="lc-oddsPin"></u></div><span class="lc-basis"></span><span class="lc-race"></span></div>
+  <div class="lc-range"><small class="lc-period"></small>
+    <div><span>High</span><b class="lc-high"></b><time class="lc-highAt"></time></div>
+    <div><span>Low</span><b class="lc-minimum"></b><time class="lc-lowAt"></time></div>
+  </div>
+  <div class="lc-driver"><small class="lc-stockLabel"></small><strong class="lc-alert" role="status"></strong><span class="lc-eventTime"></span><span class="lc-stockFor"></span><span class="lc-stockVs"></span><span class="lc-stockScope"></span></div>
+</section>
+<div class="lc-foot"><span class="lc-receipt"></span></div>
 </div>`;
-  const TILES = `<ul class="lc-tiles" aria-label="The nine answers behind the total">${NINE.map(() => '<li><span class="lt-name"></span><b></b><u aria-hidden="true"><i></i></u><small></small></li>').join('')}</ul>`;
+  const TILES = `<div class="lt-controls"><span class="lc-proof"></span><button type="button" class="lt-toggle" aria-expanded="false" aria-controls="ltMatrix">Explain all 9</button></div><ul class="lc-tiles" aria-label="The nine answers behind the total">${NINE.map(([, name]) => '<li><span class="lt-name"></span><b></b><u aria-hidden="true"><i></i></u><small></small><button type="button" aria-label="Explain ' + name + '" aria-expanded="false" aria-controls="ltDetails"></button></li>').join('')}</ul><div id="ltDetails" class="lt-details" hidden></div><div id="ltMatrix" hidden class="lt-matrix">${NINE.map(()=>'<div><strong></strong><b></b><span></span></div>').join('')}</div>`;
   const SMALL = '<div class="lc-small">' + '<div><small></small><b></b><span></span></div>'.repeat(3) + '</div>';
 
   // tileHost, smallHost: the page's own boxes; without them everything stands inside the card's box.
@@ -268,10 +543,92 @@
     // Every write is skipped when nothing changed, so an unchanged publication costs no page layout.
     const put = (e, s) => { if (e._t !== s) { e._t = s; e.textContent = s; } }, cls = (e, s) => { if (e._c !== s) { e._c = s; e.className = s; } };
     const css = (e, k, s) => { const q = '_' + k; if (e[q] !== s) { e[q] = s; e.style[k] = s; } }, data = (e, k, s) => { const q = '_d' + k; if (e[q] !== s) { e[q] = s; e.dataset[k] = s; } }, tip = (e, s) => { if (e._h !== s) { e._h = s; e.title = s; } };
-    const N = Object.fromEntries('sr name own fresh freshw leg lots near time sum plus minus total word wtext alt count note at skhead mlabel mtag rs ma mb mc md stop target receipt proof'.split(' ').map(q => [q, g('.lc-' + q)]));
+    const N = Object.fromEntries('sr name own fresh freshw leg lots near time sum plus minus total word wtext alt count note at skhead mlabel mtag rs ma mb mc md stop target receipt proof scorelabel'.split(' ').map(q => [q, g('.lc-' + q)]));
     const card = g('.lc'), fill = g('.lc-scale u'), skips = all('.lc-skips p').map(p => [...p.children]), other = [...g('.lc-other').children], waits = all('.lc-waits p').map(p => [p, ...p.children]);
     const nowMark = g('.lc-mnow'), evenMark = g('.lc-even'), marks = all('.lc-mk').slice(0, 2), labels = all('.lc-l'), nowText = g('.lc-now b'), done = g('.lc-bar u'), tiles = [...(tileHost || host).querySelectorAll('.lc-tiles li')].map(li => [li, ...li.children]);
     const smalls = [...(smallHost || host).querySelectorAll('.lc-small > div')].map(e => [e, ...e.children]), icon = g('.lc-word i');
+    const cells = Object.fromEntries('printAt print quote outcome rate sample basis race period high highAt minimum lowAt stockLabel alert eventTime driver'.split(' ').map(k => [k, g('.lc-' + k)]));
+    const detail = (tileHost || host).querySelector('.lt-details');
+    N.proof = (tileHost || host).querySelector(".lc-proof");
+    const picking = tileHost || host;
+    const toggle = picking.querySelector('.lt-toggle'), matrix = picking.querySelector('.lt-matrix');
+    const explanations = [...matrix.children].map(n=>[n,...n.children]);
+    const openAll = on => {
+      toggle.setAttribute('aria-expanded', String(on)); matrix.hidden = !on;
+      put(toggle, on ? 'Hide explanations' : 'Explain all 9');
+      if (on && last) explainMatrix(last);
+    };
+    function explainMatrix(m) {
+      m.tiles.forEach((q,i)=>{
+        const [item, name, value, why] = explanations[i];
+        data(item, 'tone', q.wait || q.hollow || q.points == null ? 'none' : q.tone);
+        put(name,q.name); put(value, q.points == null ? 'Excluded' : q.points === 0 ? '0 points' : sg(q.points) + ' pts');
+        put(why, q.say);
+      });
+    }
+    toggle.addEventListener('click',()=>{ explain(-1); openAll(matrix.hidden); });
+    toggle.addEventListener('keydown',e=>{ if (e.key === 'Escape') openAll(false); });
+    const B = Object.fromEntries('news title reason favour oppose check guard guardMore paidHere stockFor stockVs stockScope oddsBar oddsBand oddsPin estimate back retained peak surrendered'.split(' ').map(k=>[k,g('.lc-'+k)]));
+    function drawBrief(m) {
+      const b = m.brief || {};
+      put(B.title,b.headline || ''); put(B.reason,b.change || '');
+      data(B.news,'tone',b.tone || ''); data(B.check,'tone',b.riskTone || '');
+      put(B.favour, b.for || 'No current comparison'); put(B.oppose,b.against || '');
+      put(B.guard,b.guard || ''); put(B.guardMore,b.guardMore || '');
+      const a = m.odds, d = m.drivers;
+      put(B.paidHere,m.paidHere || '');
+      put(B.stockFor,d?.positive || ''); put(B.stockVs,d?.negative || '');
+      put(B.stockScope,d?.coverage || '');
+      const valid = num(a?.rate);
+      data(B.oddsBar,'shown',valid ? 'yes' : 'no');
+      if (valid) {
+        css(B.oddsPin,'left',a.rate + '%');
+        css(B.oddsBand,'left',(a.low ?? a.rate) + '%');
+        css(B.oddsBand,'width',num(a.low) && num(a.high) ? (a.high-a.low) + '%' : '0%');
+      }
+      const cash = m.cash;
+      put(B.estimate,cash?.a || ''); put(B.peak,cash?.peak || ''); put(B.surrendered,cash?.lost || '');
+      tip(B.back, 'Peak and giveback use last traded prices before the exit fee. Green shows what remains of the peak gain. Amber shows the part given back.');
+      data(B.back,'priced',num(cash?.fraction) ? 'yes' : 'no');
+      css(B.retained,'width', Math.round((cash?.fraction ?? 0)*100)+'%');
+      if (!matrix.hidden) explainMatrix(m);
+    }
+    let selected = -1;
+    function explain(i) {
+      if (i >= 0 && !matrix.hidden) openAll(false);
+      if (i !== selected && selected >= 0) tiles[selected][5].setAttribute('aria-expanded', 'false');
+      if (i !== selected) {
+        selected = i; detail.hidden = i < 0;
+        if (i >= 0) tiles[i][5].setAttribute('aria-expanded', 'true');
+      }
+      if (i >= 0 && last) {
+        const tile = last.tiles[i];
+        put(detail, tile.name + ' · ' + tile.text + '   ' + tile.say + ' These are signed points toward the market score, not win odds.');
+      }
+    }
+    tiles.forEach((row, i) => {
+      row[5].addEventListener('click', () => explain(selected === i ? -1 : i));
+      row[5].addEventListener('keydown', e => { if (e.key === 'Escape') explain(-1); });
+    });
+    function focus(m) {
+      const a = m.odds, e = m.event, r = m.range;
+      data(card, 'receipt', m.lastRange ? 'range' : '');
+      if (a) {
+        put(cells.printAt, m.printAt); put(cells.print, m.print); put(cells.quote, m.quote);
+        put(cells.outcome, a.label); put(cells.rate, a.value); put(cells.sample, a.why);
+        put(cells.basis, a.note); put(cells.race, m.race);
+        put(cells.stockLabel, e?.kind === 'change' ? 'Stock reversal' : e ? 'Leading stock' : 'Nifty stocks');
+        put(cells.alert, e ? e.line : m.stockWait); tip(cells.driver, e ? txt(e.detail) : '');
+        put(cells.eventTime, e ? clock(e.at) + ' IST · ' + (e.tone === 'for' ? 'Supports trade' : 'Opposes trade') : '');
+        data(cells.driver, 'tone', e?.tone || '');
+      } else {
+        for (const k of ['printAt','print','quote','outcome','rate','sample','basis','race','stockLabel','alert','eventTime']) put(cells[k], '');
+        tip(cells.driver, ''); data(cells.driver, 'tone', '');
+      }
+      put(cells.period, m.lastRange || (r ? 'Trade score · seen from ' + r.from : 'Trade score · awaiting data'));
+      put(cells.high, r ? sg(r.high) : DASH); put(cells.minimum, r ? sg(r.low) : DASH);
+      put(cells.highAt, r?.highAt || ''); put(cells.lowAt, r?.lowAt || '');
+    }
     // The page's own health check compares these three with the score's view, so they are marked only while they show it.
     const mark = (e, k, on) => { if (e._live !== on) { e._live = on; if (on) e.dataset.live = k; else delete e.dataset.live; } };
     const pen = root.ApexScoreTrail?.mount(g('.lc-trail'), opt); let wide = 1200, ch = 8.6, turn = 0, last = null, beat = 0, said = '', saidAt = -1e9;
@@ -295,6 +652,7 @@
       put(N.name, m.name); tip(N.name, m.what); put(N.own, m.own); put(N.freshw, m.fresh); data(N.fresh, 'tone', m.freshTone);
       put(N.leg, m.leg); cls(N.leg, 'lc-leg' + (m.dashed ? ' off' : '') + (m.side ? ' ' + m.side.toLowerCase() : '')); put(N.lots, m.lots); put(N.time, m.time);
       put(N.near, m.nearText);
+      put(N.scorelabel, m.status === 'closed' ? 'FINAL SCORE' : m.lastScore ? 'LAST SCORE' : m.status === 'flat' ? 'MARKET SCORE' : 'TOTAL SCORE');
       const f = line && !line.old && m.status === 'held' && Math.abs(line.step) >= (root.ApexScoreTrail?.CFG.flash ?? 5) && !calm();
       if (line && line.at !== beat) { beat = line.at; if (f) { turn ^= 1; N.total._f = ` f${turn} ${line.step > 0 ? 'up' : 'dn'}`; } else N.total._f = ''; }
       put(N.total, m.total); tip(N.total, m.totalTip); cls(N.total, 'lc-total t-' + m.tone + (m.hollow ? ' hollow' : '') + (m.total.length > 3 ? ' long' : '') + (m.status === 'held' ? N.total._f || '' : ''));
@@ -305,11 +663,19 @@
       pen?.draw(m.pane === 'line' ? line : null, m.final);
       put(other[0], m.other.leg); put(other[1], m.other.text); cls(other[1], 't-' + m.other.tone); put(other[2], m.other.more);
       put(N.skhead, m.skips.count ? 'SIGNALS NOT TAKEN TODAY · ' + m.skips.count : 'SIGNALS NOT TAKEN TODAY'); skips.forEach(([a, b], i) => { const k = m.skips.rows[i]; put(a, k ? k.head : i ? '' : m.skips.none); put(b, k ? k.why : ''); tip(b, k ? k.why : ''); });
-      const M = m.money; put(N.mlabel, M.label); tip(N.rs, M.tip || ''); put(N.mtag, M.tag); put(N.rs, M.text); cls(N.rs, 'lc-rs t-' + M.tone + (M.hollow ? ' hollow' : '')); put(N.ma, M.a); cls(N.ma, 'lc-ma t-' + M.aTone); put(N.mb, M.b); tip(N.mb, /▼/.test(M.b) ? 'This trade only: its best, and how much of that is gone.' : ''); put(N.mc, M.c); put(N.md, M.d || '');
+      const M = m.cash || m.money;
+      put(N.mlabel, M.label); tip(N.rs, M.tip || ''); put(N.mtag, M.tag); put(N.rs, M.text);
+      cls(N.rs, 'lc-rs t-' + M.tone + (M.hollow ? ' hollow' : ''));
+      put(N.ma, m.cash ? '' : M.a); cls(N.ma, 'lc-ma t-' + (M.aTone || ''));
+      put(N.mb, m.cash ? '' : M.b); tip(N.mb, /▼/.test(M.b) ? 'This trade only: its best, and how much of that is gone.' : '');
+      put(N.mc, m.cash ? M.b : M.c); put(N.md, m.cash ? M.cost : M.d || '');
+      drawBrief(m);
       drawRail(m);
       waits.forEach(([p, a, e, b], i) => { const w = m.waits[i]; put(a, w ? w.name : ''); put(e, w ? w.side : ''); cls(e, w ? w.side.toLowerCase() : ''); put(b, w ? w.text : i || m.rail ? '' : m.status === 'closed' ? 'No buying until the next session' : 'Waiting for the two live books'); tip(p, w ? w.text : ''); cls(p, w ? w.used ? 'used' : w.points != null && w.points <= 10 ? 'close' : '' : 'none'); });
+      focus(m);
       put(N.receipt, m.foot); tip(N.receipt, m.footMore); put(N.proof, m.proof);
-      m.tiles.forEach((q, i) => { const [li, n, b, , sm] = tiles[i], bar = tiles[i][3].firstElementChild; cls(li, 'k-' + (q.wait ? 'wait' : q.tone) + (q.hollow ? ' hollow' : q.low && !q.wait ? ' low' : '')); put(n, q.name); put(b, q.text); put(sm, q.sub); tip(li, q.say || ''); css(bar, 'transform', `scaleX(${q.bar.toFixed(3)})`); });
+      m.tiles.forEach((q, i) => { const [li, n, b, , sm] = tiles[i], bar = tiles[i][3].firstElementChild; cls(li, 'k-' + (q.wait ? 'wait' : q.tone) + (q.hollow ? ' hollow' : q.low && !q.wait ? ' low' : '')); put(n, q.name); put(b, q.text); put(sm, q.hint); tip(li, q.say || ''); css(bar, 'transform', `scaleX(${q.bar.toFixed(3)})`); });
+      if (selected >= 0) explain(selected);
       m.small.forEach((q, i) => { const [e, a, b, s] = smalls[i]; put(a, q.label); put(b, q.text); cls(b, q.long ? 'lc-two' : q.tone ? 't-' + q.tone : ''); put(s, q.more); tip(e, q.tip); });
       if (m.say !== said && (now - saidAt >= LIM.say || m.status !== draw.was)) { said = m.say; saidAt = now; draw.was = m.status; put(N.sr, m.say); }
     }
@@ -323,7 +689,7 @@
     const good = (j, key) => !!j && j.key === key && !!j.v && num(j.v.total) && Math.abs(j.v.total) <= 100 && num(j.v.at) && Array.isArray(j.v.rows) && j.v.rows.length <= 12 && j.v.rows.every(r => r && typeof r.id === 'string' && (r.points == null || num(r.points) && Math.abs(r.points) <= 100));
     return {
       keep(key, v, t, now) {
-        kept = { key, t: t && { src: t.src, strike: t.strike, side: t.side, expiry: t.expiry, fill: t.fill, lots: t.lots, bestRs: t.bestRs }, v: { total: v.total, shown: v.shown, tone: v.tone, answered: v.answered, possible: v.possible, at: v.at, rows: (v.rows || []).map(r => ({ id: r.id, name: r.name, points: r.points, state: r.state, counted: r.counted })) } };
+        kept = { key, t: t && { src: t.src, strike: t.strike, side: t.side, expiry: t.expiry, fill: t.fill, lots: t.lots, bestRs: t.bestRs }, v: { total: v.total, shown: v.shown, tone: v.tone, answered: v.answered, possible: v.possible, at: v.at, rows: (v.rows || []).map(r => ({ id: r.id, name: r.name, points: r.points, state: r.state, counted: r.counted, value: r.value, hint: r.hint, say: r.say })) } };
         if (now - saved >= LIM.save) { saved = now; this.save(); }
       },
       save() { if (!kept || !store) return; try { store.setItem(STORE, JSON.stringify(kept)); } catch { /* full or private: memory only */ } },
@@ -340,11 +706,17 @@
   function control(opt = {}) {
     const clock1 = opt.clock || (() => root.performance.now() / 1000), wall = opt.wall || (() => Date.now() / 1000);
     const mem = memory(opt), trail = root.ApexScoreTrail?.create({ store: opt.store, clock: clock1 });
+    const archive = ranges(opt.store);
+    const compare = comparisons();
+    let checkedReceipt = null;
+    if (opt.store === undefined) visibleRanges = archive;
     const seen = { v: { at: null, base: 0, got: 0 }, t: { o: null, base: 0, got: 0 } }; let points = { key: '', by: {} }, other = null, first = false, stop = { key: '', rs: null };
     // The age as given, or the time since this very reading first came, whichever is longer. A frozen view cannot look fresh.
     const ageOf = (s, o, id) => { if (!o) return null; const now = clock1(), a = num(o.ageMs) ? o.ageMs / 1000 : 0; if (id == null || s.at !== id) { s.at = id; s.base = a; s.got = now; } return Math.max(a, s.base + now - s.got); };
     function step(v, t) {
-      t = last(t, mem.trade());
+      t = last(t, t?.status === 'closed' ? mem.trade() : null);
+      // The trade notice can arrive one paint before the updated score.
+      if (t?.status === 'flat' && v?.held) v = null;
       const now = clock1(), vAge = ageOf(seen.v, v, v?.at ?? null), tAge = t && t.ageMs === null && t.status === 'held' ? null : ageOf(seen.t, t, t ? t.at ?? [t.now, t.netRs, t.heldS, t.status].join('|') : null);
       const st = t ? t.status : v?.held ? 'held' : 'flat', live = st === 'held', past = (st === 'sold' || st === 'closed') && !!t?.src, own = live || past ? keyOf(t || v) : null;
       const at = secs(v?.at), mine = live && !!v && v.held && (!t || same(v, t));
@@ -354,10 +726,12 @@
       if (points.key !== where) points = { key: where, by: {} };
       // Page opened again: a reading that has not answered yet keeps the last answer of this purchase, as old as it really is.
       if (mine && before && num(at) && !points.back) { points.back = true; for (const r of before.rows) if (num(r.points) && r.counted !== false) points.by[r.id] ??= { p: r.points, at: now - Math.max(0, at - before.at) }; }
-      if (mine && num(v.total) && num(at) && enough(v)) {      // a total of one or two answers is shown, never remembered
+      const updated = mine && num(v.total) && num(at) && enough(v) && state(v.state) === 'live' && vAge <= 5 &&
+        (!num(secs(t?.fill)) || at >= secs(t.fill)) && (!before || at > before.at || at === before.at && (before.total !== v.total || before.answered !== v.answered));
+      if (updated) {
         mem.keep(own, { ...v, at }, t, now);
         const tin = bought(t || v, at), by = Object.fromEntries((v.rows || []).map(r => [r.id, r]));
-        if (trail && num(tin) && state(v.state) === 'live') trail.push({ key: own, tin: Math.min(tin, at), at, total: parse(v.shown) ?? v.total, n: v.answered, of: v.possible, whole: [...HELD_ONLY].every(id => num(by[id]?.points) && by[id].counted !== false) });
+        if (trail && num(tin) && at >= tin && state(v.state) === 'live') trail.push({ key: own, tin, at, total: parse(v.shown) ?? v.total, n: v.answered, of: v.possible, whole: [...HELD_ONLY].every(id => num(by[id]?.points) && by[id].counted !== false) });
       }
       if (v && (mine || !live && !past)) for (const r of v.rows || []) if (num(r.points) && r.counted !== false && state(r.state) === 'live') points.by[r.id] = { p: r.points, at: now - (num(r.ageMs) ? r.ageMs / 1000 : 0) };
       if (own) trail?.load(own);
@@ -367,11 +741,55 @@
       // Without a trade: the other side of the same strike. A silence of up to a minute leaves it there with its age.
       if (v && !v.held && v.other && leg(v.other)) other = { ...v.other, of: leg(v), at: now }; else if (!v || v.held || other?.of !== leg(v) || now - other.at > LIM.old) other = null;
       // Ages of the stored points and of the trade are counted on this clock; times of day come from the publication or the laptop.
-      const m = model(v, t, { vAge, tAge, kept: own ? mem.get(own) : null, points: points.by, first, stopRs: stop.rs, names: root.ApexBooks, now, day: isoDay(at ?? secs(t?.at) ?? wall()), other: other && { ...other, age: now - other.at } });
+      const m = model(v, t, { wall: wall(), vAge, tAge, kept: own ? mem.get(own) : null, points: points.by, first, stopRs: stop.rs, names: root.ApexBooks, now, day: isoDay(at ?? secs(t?.at) ?? wall()), other: other && { ...other, age: now - other.at } });
       if (m.money.hollow) m.money.tag = num(secs(t.at)) ? 'OLD ' + clock(secs(t.at)) : tAge == null ? 'OLD' : 'OLD ' + clock(wall() - tAge);
-      return { m, line: own && trail ? trail.view(own) : null, now };
+      let line = own && trail ? trail.view(own) : null;
+      const rec = t?.receipt, item = live ? t : rec;
+      if (rec && !live && !line && trail && rangeKey(rec) && !archive.get(rec)) {
+        const expiry = rec.key.split('|')[2], oldKey = keyOf({ ...rec, expiry, fill: rec.t_in });
+        // Before this UI the chart key rounded to seconds. Only accept such a chart
+        // if its stored full-precision purchase time also matches in archive.track.
+        const rounded = [leg(rec), iso(expiry), Math.round(secs(rec.t_in))].join('|');
+        if (oldKey !== checkedReceipt) {
+          checkedReceipt = oldKey;
+          if (!trail.load(oldKey, secs(rec.t_out))) {
+            const prior = mem.trade();
+            if (prior?.src === rec.src && prior.fill === rec.t_in && leg(prior) === leg(rec) && iso(prior.expiry) === iso(expiry)) {
+              const legacy = root.ApexScoreTrail.create({ store: opt.store, clock: clock1 });
+              if (legacy.load(rounded, secs(rec.t_out))) line = legacy.view(rounded);
+            }
+          }
+        }
+        line ??= trail.view(oldKey);
+      }
+      const reading = updated ?
+        {at, v: parse(v.shown) ?? Math.round(v.total)} : null;
+      m.range = archive.track(item, line, now, reading);
+      m.lastRange = !live && rec && m.range ? 'Last trade · ' + leg(rec) + ' · sold ' + txt(rec.at) : '';
+      // Keep the chart change anchored to its settled baseline. Its high/low caption
+      // and the prominent range refer to the same observed scores from the first reading.
+      if (line && m.range) line.observed = m.range;
+      const priceLive = !!t && live && state(t.state) === 'live' && num(tAge) && tAge <= LIM.tag && num(t.now);
+      const fresh = m.mirror && !m.hollow && !m.waiting && num(m.plus) && m.freshTone === 'live' &&
+        num(vAge) && vAge <= LIM.tag && state(v?.state) === 'live' && enough(v) && (!live || (mine && priceLive && at >= secs(t?.fill)));
+      const comp = compare(m,own,at,live && fresh);
+      // The graph must never describe a change in coverage as a market move.
+      if (live && line && (!comp || comp.coverage)) { line.back = null; line.backN = null; }
+      m.brief = brief(m,t,comp,fresh,priceLive,mine && num(vAge) && vAge <= LIM.tag ? stop.rs : null);
+      m.cash = live ? saleDisplay(t || {},v,m.money,priceLive,mine) : null;
+      m.paidHere = live && num(t?.paid) ? 'Bought ₹' + px(t.paid) + (num(t?.now) && t.paid > 0 ?
+        ' · ' + sg(+((t.now / t.paid - 1) * 100).toFixed(1)) + '%' : '') : '';
+      const drivers = mine && fresh && v.stockDrivers;
+      if (drivers && num(drivers.at) && drivers.at >= secs(t?.fill) && drivers.validUntil >= wall() &&
+          Array.isArray(drivers.support) && Array.isArray(drivers.oppose)) {
+        const list = (items,sign) => items.filter(x=>txt(x?.symbol) && num(x.points) && x.points*sign>0).slice(0,2).map(x=>
+          txt(x.symbol) + ' ' + (sign > 0 ? '+' : '−') + (Math.abs(x.points)<.01 ? '<0.01' : Math.abs(x.points).toFixed(2))).join(' · ');
+        m.drivers = {positive:list(drivers.support,1), negative:list(drivers.oppose,-1),
+          coverage: drivers.matched + (drivers.scope === 'top12' ? ' of top 12' : ' stocks matched') + ' · stock points out of 20'};
+      }
+      return { m, line: own ? line : null, now };
     }
-    return { step, save() { trail?.save(); mem.save(); } };
+    return { step, save() { trail?.save(); mem.save(); archive.save(); } };
   }
 
   function start() {
@@ -391,6 +809,6 @@
     root.setInterval(take, 1000);      // ages count on when nothing arrives
     take();
   }
-  root.ApexLiveCard = Object.freeze({ LIM, NINE, model, parts, rail, spread, control, mount, start });
+  root.ApexLiveCard = Object.freeze({ LIM, NINE, model, tradeRange, parts, rail, spread, control, mount, start });
   if (root.document) { if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', start); else start(); }
 })(typeof window !== 'undefined' ? window : globalThis);

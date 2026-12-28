@@ -204,6 +204,7 @@ const sandbox = {
   Intl, Math, Number, String, Array, Object, JSON, Map, Date, Promise,
   fetch: async () => ({ json: async () => ({ version: 2, items: [{ id: 10, key: "NIFTY|FUT" }] }) }),
   setTimeout, clearTimeout, setInterval, clearInterval,
+  put: () => {},        // 28 Dec: the header strip's writer, defined further down the page than this extract reaches
 };
 vm.createContext(sandbox);
 vm.runInContext(code.slice(0, code.indexOf("function connectTicks()")), sandbox);

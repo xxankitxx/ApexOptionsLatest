@@ -88,6 +88,7 @@ class BackupAnchors:
 class Recorder:
     # Keep gateway I/O off the engine, socket and browser loops. The pipe holds
     # at most one in-flight write. Its watchdog owns only this recorder's child.
+    POLL_S = 0.20
     WRITE_LIMIT_S = 8.0
     # 25 Dec: the first write waits until Node itself has started and reads. Beside heavy jobs that took over 8 s:
     # the observer was stopped and started again and again and never took a publication (K6, 15:19 to 15:41).
@@ -143,6 +144,19 @@ class Recorder:
     def observer_env(worker_tag):
         """Tag the observer with the gateway's cached source ID, separate from protocol 171.1."""
         env = {**Recorder.child_env(), "APEX_OBSERVER_NS": worker_tag}
+        # Derived from the same paper rules. The detached observer owns the
+        # experiment and cannot put orders into a trading book.
+        # APEX_SR_PAPER_ON=0 leaves the experiment out for a session. A bad setting here must never stop the
+        # observer itself, which also feeds the evidence panel and the S/R tables.
+        if os.environ.get("APEX_SR_PAPER_ON", "1").strip() != "0":
+            try:
+                env["APEX_SR_PAPER"] = json.dumps(dict(
+                    start=config.START_CAPITAL, stop=config.EDGE_STOP_PCT, target=config.EDGE_TGT_PCT,
+                    hold=config.EDGE_MAX_HOLD_S, entry="%02d:%02d" % config.SUPPRESS_UNTIL,
+                    zeroEnd="%02d:%02d" % config.ZERO_DTE_NO_ENTRY,
+                    zeroFlat="%02d:%02d" % config.ZERO_DTE_FLATTEN, flat="%02d:%02d" % config.FLATTEN_AT))
+            except Exception:
+                pass
         if Recorder.SNAPSHOT_EVERY_S != 1:
             env["APEX_OBSERVER_SNAPSHOT_S"] = str(int(Recorder.SNAPSHOT_EVERY_S))
         try:
@@ -304,6 +318,16 @@ class Recorder:
             backup.pending = None
             self._offer(data)
 
+    def _poll_while_running(self, proc, reader, backup):
+        # StateBlob exposes only the newest publication. Time already spent
+        # sending one counts toward the interval before the next read. After
+        # a slow write, check once immediately and start a fresh interval.
+        delay = self.POLL_S
+        while not self.done.wait(delay) and proc.poll() is None:
+            started = time.monotonic()
+            self._poll(proc, reader, backup)
+            delay = max(0.0, self.POLL_S - (time.monotonic() - started))
+
     def _offer(self, data):
         """After the observer has its publication. A fault here is logged once and reaches nothing else."""
         if self.readings is False:
@@ -352,8 +376,7 @@ class Recorder:
                     self.spawned = time.monotonic()
                     self.status = "running"
                     self.log("evidence", f"Session observer started (process {getattr(proc, 'pid', '?')})")
-                    while not self.done.wait(.20) and proc.poll() is None:
-                        self._poll(proc, reader, backup)
+                    self._poll_while_running(proc, reader, backup)
                     if not self.done.is_set():
                         self.log("evidence-exit", f"Session observer ended by itself, exit code {proc.poll()}; "
                                  + self._account(time.monotonic()))

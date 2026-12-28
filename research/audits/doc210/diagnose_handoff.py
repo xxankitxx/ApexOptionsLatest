@@ -119,7 +119,7 @@ def run(e, ring, np, path, copies, control, pause, warm, options):
             child = subprocess.Popen([sys.executable, "-B", "-m", __spec__.name, "--receive",
                                       block.name, str(copies), str(path), str(int(options.changing)),
                                       str(options.poll_ms/1000)],
-                                     stdin=subprocess.DEVNULL,
+                                     stdin=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                      creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW)
             deadline = now() + 12_000_000_000
             while not ring.get(buf, ring.HEART):
@@ -137,7 +137,9 @@ def run(e, ring, np, path, copies, control, pause, warm, options):
             thread = C.c_void_p(k.GetCurrentThread())
             if options.deployed:
                 from apex.host_perf import live_dispatch
-                stack.enter_context(patch.dict(os.environ, APEX_LAUNCH_MODE="live"))
+                # The live setting is opt-in since Doc 214. Exercise it only
+                # on this disposable sender when --deployed was requested.
+                stack.enter_context(patch.dict(os.environ, APEX_LAUNCH_MODE="live", APEX_THREAD_BOOST="1"))
                 stack.enter_context(live_dispatch("engine", print))
                 assert k.GetThreadPriority(thread) == 2
             if options.boost:
@@ -186,7 +188,11 @@ def run(e, ring, np, path, copies, control, pause, warm, options):
                 b = now()
                 t, reasons, cycles, cpu2 = sample()
                 if writer.paused:
-                    raise RuntimeError(ring.ERROR[ring.get(buf, ring.FAULT)])
+                    error = ring.ERROR[ring.get(buf, ring.FAULT)]
+                    detail = f"sent={writer.seq}, received={ring.get(buf, ring.TAIL)}"
+                    if child and child.poll() is not None:
+                        detail += " " + child.stderr.read().decode("utf8", "replace")
+                    raise RuntimeError(f"{error}: {detail}")
                 backlog = max(backlog, writer.seq - ring.get(buf, ring.TAIL))
                 rows.append((a, b, encoded, t-s, reasons, cycles-c, cpu, cpu2))
                 sleep(pause)
@@ -236,6 +242,8 @@ def run(e, ring, np, path, copies, control, pause, warm, options):
         if child and child.poll() is None:
             child.terminate()
             child.wait(timeout=5)
+        if child:
+            child.stderr.close()
         block.close()
         block.unlink()
 

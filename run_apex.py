@@ -88,13 +88,17 @@ def replay_run_dir(path, stamp=None):
 
 
 def live_policy_defaults(env):
-    """Activate the owner's four live paper ledgers, never for replay or sim.
+    """Activate the owner's live paper ledgers and comparison, never for replay or sim.
 
     An explicit feature or comparison selection takes precedence. Setting
     APEX_SUMMIT_LIVE=0 restores the prior standalone Summit launch, up to 23 Dec; from 24 Dec it only leaves out
     conductor_y23 (a live start then also needs
     APEX_ALLOW_OVERRIDES=1, see live_policy_gate).
     """
+    # Owner requested both on 28 Dec after Doc 214. Keep explicit session
+    # overrides and the individual components' strict opt-in checks.
+    env.setdefault("APEX_SHADOW24", "1")
+    env.setdefault("APEX_THREAD_BOOST", "1")
     if "APEX_SUMMIT_FEATURES" not in env and "APEX_SUMMIT_COMPARISON" not in env:
         env.setdefault("APEX_SUMMIT_LIVE", "entry_plan_pressure")
 
@@ -961,6 +965,7 @@ def summit_preflight(day):
 DASHBOARD_ASSETS = {
     "app.js", "style.css", "held.js", "twins.css", "dashboard-health.js", "insights.css", "insights.js",
     "insight-model.js", "insight-flows.js", "insight-levels.js", "insight-stocks.js", "insight-extremes.js",
+    "sr-history.js", "sr-view.js", "sr-view.css", "sr-paper-view.js", "sr-paper.css", "quotes.css", "trade-history.css",
     "session-panel.js", "session-panel.css",
     # 25 Dec 2026: one screen, one score (docs/188)
     "book-names.js", "panel-state.js", "panel-state.css", "live-card.js", "live-card.css", "score-trail.js", "score-trail.css",
@@ -988,8 +993,8 @@ def missing_dashboard_files(folder):
         parser.feed(page.read())
     parser.close()
     missing = {"/static/" + name for name in DASHBOARD_ASSETS - referenced}
-    # This module is required by the Node observer, not loaded by the page.
-    for name in referenced | {"insight-research.js"}:
+    # The Node observer alone loads the pricing and paper-account code.
+    for name in referenced | {"insight-research.js", "sr-paper.js"}:
         path = os.path.join(folder, name)
         if not os.path.isfile(path) or not os.path.getsize(path):
             missing.add("/static/" + name)
@@ -1053,7 +1058,9 @@ def cmd_preflight(profile, *, offline=False):
                 check("Windows process priority support", False, type(exc).__name__)
             else:
                 print("  [WARN] Windows priority checks unavailable. Check the psutil installation.")
-    shadow_on = os.environ.get("APEX_SHADOW24", "").strip() == "1"   # same rule as the engine: off unless asked for
+    shadow_on = os.environ.get("APEX_SHADOW24", "").strip() == "1"
+    if os.name == "nt" and os.environ.get("APEX_THREAD_BOOST", "").strip() == "1":
+        print("  [NOTE] Thread boost requested for engine and WebSocket reader. Verify both in the startup logs.")
     if not shadow_on and not offline:
         print("  [NOTE] Shadow 24 comparison is off. Setting APEX_SHADOW24=1 before the start turns it on for a session.")
     else:

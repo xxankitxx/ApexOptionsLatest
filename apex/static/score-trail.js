@@ -126,8 +126,10 @@
     const quiet = final || v.old || v.back == null, dir = quiet || Math.abs(v.back) < CFG.still ? 0 : Math.sign(v.back);
     const back = final ? 'Final' : v.old ? 'No new total' : v.back == null ? (v.held < 2 * CFG.back ? 'Just bought' : '') :
       dir ? `${dir > 0 ? '▲' : '▼'} ${Math.abs(v.back)} in the last minute` : '● Steady for a minute';
-    return { since, plain, way, back, dir, ends: s ? `high ${sg(v.hi.v)} · low ${sg(v.lo.v)}` : '',
-      long: s ? `${since}. Highest ${sg(v.hi.v)} at ${hm(v.hi.at)}, lowest ${sg(v.lo.v)} at ${hm(v.lo.at)}.${s.atStart ? '' : ' The page was opened after the purchase, so the count starts at ' + hm(s.at) + '.'}` : '',
+    const range = v.observed;
+    return { since, plain, way, back, dir, ends: range ? `high ${sg(range.high)} · low ${sg(range.low)}` : s ? `high ${sg(v.hi.v)} · low ${sg(v.lo.v)}` : '',
+      long: range ? `${since}. Observed from ${range.from}. Highest ${sg(range.high)} at ${range.highAt}, lowest ${sg(range.low)} at ${range.lowAt}.` :
+        s ? `${since}. Highest ${sg(v.hi.v)} at ${hm(v.hi.at)}, lowest ${sg(v.lo.v)} at ${hm(v.lo.at)}.${s.atStart ? '' : ' The page was opened after the purchase, so the count starts at ' + hm(s.at) + '.'}` : '',
       x0: 'bought ' + hm(v.tin), x1: (v.old || final ? 'last ' : 'now ') + hm(v.at) };
   }
   // A canvas: no page layout is touched, so a line of 400 pieces costs the page one bitmap.

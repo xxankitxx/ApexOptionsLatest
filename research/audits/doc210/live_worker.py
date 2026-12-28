@@ -1,5 +1,6 @@
 """Low-priority companion for the current live paper session only."""
 
+from datetime import datetime, timedelta, timezone
 from multiprocessing import shared_memory
 import os
 from pathlib import Path
@@ -41,20 +42,45 @@ def folder(data, port):
     return Path(data) / ("shadow24" if port == 8780 else f"shadow24_{port}")
 
 
+class FinalSnapshotError(OSError):
+    """One or both final reports could not be published within their normal budgets."""
+
+
 class Archive:
     def __init__(self, root, day, token):
         self.root, self.day = root, day
         self.path = root / day / token
         self.path.mkdir(parents=True, exist_ok=False)
         self.closed = {}
+        self.refused = ()
         self.owner = (day + "/" + token).encode("ascii")
         self.current = root / "current.txt"
         _write(self.current, self.owner, must=True)   # written once: it must land
 
     def store(self, report):
         from .display import render
-        _write(self.path / "comparison.json", ring.dumps(report))
-        _write(self.path / "comparison.html", render(report).encode("utf-8"))
+        failed = []
+
+        def publish(name, data):
+            try:
+                if not _write(self.path / name, data):
+                    failed.append(name)
+            except OSError as exc:  # writing the temporary file can also fail
+                failed.append(f"{name} ({type(exc).__name__})")
+
+        # Try both once. _write already retries a locked target. A second
+        # pass could overrun the engine's shutdown allowance.
+        publish("comparison.json", ring.dumps(report))
+        if failed:
+            report = dict(report, comparable=False, issues=[
+                *report.get("issues", ()), "The JSON archive did not update. Its values may be older than this page."])
+        publish("comparison.html", render(report).encode("utf-8"))
+        if failed and report["status"] not in ("Starting", "Tracking"):
+            raise FinalSnapshotError("Final report did not update: " + ", ".join(failed))
+        if self.refused != tuple(failed):
+            self.refused = tuple(failed)
+            print("SHADOW 24 " + ("report did not update: " + ", ".join(failed) +
+                  ". Retrying at the next save." if failed else "report updates resumed."), flush=True)
 
     def append(self, session, events):
         changes = []
@@ -73,6 +99,43 @@ class Archive:
         return bool(changes)
 
 
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _step_time(stamp):
+    # Avoid float rounding into the next minute.
+    seconds, ns = divmod(stamp, 1_000_000_000)
+    return datetime.fromtimestamp(seconds, _IST).strftime("%H:%M:%S") + f".{ns // 1_000_000:03d}"
+
+
+def _minutes(buf):
+    for _ in range(3):
+        version = ring.get(buf, ring.MINUTE_VERSION)
+        if not version or version & 1:
+            continue
+        data = ring.MINUTES.unpack_from(buf, ring.MINUTE_DETAIL)
+        if version == ring.get(buf, ring.MINUTE_VERSION):
+            return [dict(frame=frame, step_ist=_step_time(stamp), us=round(elapsed / 1000, 1),
+                         prepare_us=round(prep / 1000, 1), publish_us=round((elapsed - prep) / 1000, 1),
+                         check_us=round(check / 1000, 1) if flags & ring.CHECK else None,
+                         one_hz=bool(flags & ring.ONE_HZ), greeks=bool(flags & ring.GREEKS),
+                         forecast=bool(flags & ring.FORECAST), registry=bool(flags & ring.REGISTRY),
+                         updates=updates, json_bytes=size, pending=pending)
+                    for frame, stamp, elapsed, prep, check, flags, updates, size, pending
+                    in (data[:9], data[9:]) if frame and stamp]
+    return []
+
+
+def _worker_priority():
+    if sys.platform == "win32":
+        try:
+            import psutil
+            return psutil.Process().nice().name
+        except Exception:
+            return "UNVERIFIED"
+    return None
+
+
 def _health(buf):
     late = ring.get(buf, ring.LATE)
     already = ring.get(buf, ring.ALREADY_LATE)
@@ -85,6 +148,7 @@ def _health(buf):
         total = ring.get(buf, ring.MAX_NS)
         prepared = ring.get(buf, ring.PREP_NS)
         left = ring.get(buf, ring.LEFT_NS)
+        stamp, check, flags, updates, size, pending = ring.DETAIL.unpack_from(buf, ring.PEAK_DETAIL)
         if version == ring.get(buf, ring.PEAK_VERSION):
             if left >= 1 << 63:
                 left -= 1 << 64
@@ -92,11 +156,23 @@ def _health(buf):
                         peak_prepare_us=round(prepared / 1000, 1),
                         peak_publish_us=round((total - prepared) / 1000, 1),
                         peak_budget_us=None if left == -(1 << 63) else round(left / 1000, 1))
+            if size:  # Older senders leave the reserved bytes at zero.
+                peak.update(peak_step_ist=_step_time(stamp) if stamp else None,
+                            peak_check_us=round(check / 1000, 1) if flags & ring.CHECK else None,
+                            peak_check_path=("win32" if flags & ring.FAST_CHECK else "popen")
+                                            if flags & ring.CHECK else None,
+                            peak_other_prepare_us=round((prepared - check) / 1000, 1),
+                            peak_one_hz=bool(flags & ring.ONE_HZ),
+                            peak_greeks=bool(flags & ring.GREEKS),
+                            peak_forecast=bool(flags & ring.FORECAST),
+                            peak_registry=bool(flags & ring.REGISTRY),
+                            peak_updates=updates, peak_json_bytes=size, peak_pending=pending)
             break
     if not peak:
         peak["max_capture_us"] = round(ring.get(buf, ring.MAX_NS) / 1000, 1)
     return dict(sent=ring.get(buf, ring.HEAD), consumed=ring.get(buf, ring.TAIL),
-                **peak, max_excess_us=round(ring.get(buf, ring.MAX_EXCESS_NS) / 1000, 1),
+                **peak, minute_peaks=_minutes(buf),
+                max_excess_us=round(ring.get(buf, ring.MAX_EXCESS_NS) / 1000, 1),
                 budget_crossings=max(0, late - already), already_late=already)
 
 
@@ -127,6 +203,7 @@ def serve(shm, parent, data, port):
             report["issues"].append(problem)
             report["comparable"] = False
         report["session"] = token
+        report["worker_priority"] = _worker_priority()
         archive.store(report)
 
     try:
@@ -145,7 +222,11 @@ def serve(shm, parent, data, port):
             if clock >= check:
                 if not _alive(parent):
                     raise RuntimeError("Live engine stopped without a final marker")
-                if archive.current.read_bytes() != archive.owner:
+                try:
+                    owner = archive.current.read_bytes()
+                except OSError:                        # one locked read is not a new session
+                    owner = archive.owner
+                if owner != archive.owner:
                     raise RuntimeError("Superseded by a new engine session")
                 ring.put(buf, ring.HEART, time.monotonic_ns())
                 check = clock + 1.
@@ -183,11 +264,23 @@ def serve(shm, parent, data, port):
             save()
     except Exception as exc:
         status = "Interrupted"
-        (archive.path / "worker_error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-        save(f"{type(exc).__name__} · {exc}")
+        diagnostic = traceback.format_exc()
+        # A failed final write has already used both file budgets. Do not
+        # attempt to publish an Interrupted report over a completed ledger.
+        if not isinstance(exc, FinalSnapshotError):
+            try:
+                save(f"{type(exc).__name__} · {exc}")
+            except Exception as save_error:
+                diagnostic += f"\nError reporting interruption: {save_error}\n"
+                print(f"SHADOW 24 interruption report unavailable: {save_error}", flush=True)
+        log = archive.path / "worker_error.txt"
+        try:
+            log.write_text(diagnostic, encoding="utf-8")
+            note = f"Details in {log}"
+        except OSError:
+            note = "Could not write worker_error.txt"
         # The engine shares this console: one plain line, the full trace is in the file.
-        print(f"SHADOW 24 worker stopped: {type(exc).__name__}: {exc}. "
-              f"Details in {archive.path / 'worker_error.txt'}", flush=True)
+        print(f"SHADOW 24 worker stopped: {type(exc).__name__}: {exc}. {note}", flush=True)
         raise SystemExit(1)
     finally:
         shutil.rmtree(private, ignore_errors=True)  # private settings folder, not a record

@@ -10,6 +10,39 @@ from research.audits.doc210.test_live_session import observation, NOW, CALL
 
 
 class TransportTests(TestCase):
+    def test_greek_labels_follow_real_ids_and_never_cache_prices(self):
+        cap, e = B.Capture(), observation()
+        for ids in ((2, 1), (2, 1), (1, 2), (3,), (), (9, 8, 7)):
+            if tuple(e.greek) != ids:
+                e.greek = {i: dict(iv=0., delta=None) for i in ids}
+            else:
+                e.greek[2]["iv"] = -0.0
+                e.greek[1]["delta"] = .625
+            e.last_greeks += .3
+            frame = B.orjson.loads(cap.encode(e)[0])
+            self.assertEqual(B.dumps(frame["greek"]), B.dumps(e.greek))
+        e.ctx["episode"] = {4: {"text":"nested numeric key"}}
+        self.assertIn("4", B.orjson.loads(cap.encode(e)[0])["ctx"]["episode"])
+
+    def test_scratch_space_growth_and_old_frame_ownership(self):
+        cap, e = B.Capture(), observation()
+        prior = None
+        for count in (3, B.WARM_ROWS + 7, 1, 0, 5):
+            e.reg_version += 1
+            e.opts = [dict(key=str(j), id=j, strike=25000+j, expiry=e.w0,
+                           rr="CE", week=0) for j in range(count)]
+            if count == 1:
+                del e.opts[0]["week"]
+            e.ctx["pred"].cur = {(j,0):dict(edge=j, edge_cal=-j) for j in range(count)}
+            encoded, raw = cap.encode(e)
+            decoded = B.orjson.loads(encoded)
+            self.assertEqual(decoded["registry"]["opts"], e.opts)
+            self.assertEqual(decoded["pred"][-1], [[j,0,j,-j] for j in range(count)])
+            self.assertTrue(bytes(raw) == e.ctx["entry_snap"].tobytes())
+            if prior:
+                self.assertEqual(B.orjson.loads(prior[0]), prior[1])
+            prior = (encoded, decoded)
+
     def test_peak_budget_and_preexisting_delay(self):
         e = observation()
         buf = bytearray(B.HEADER + B.STRIDE)

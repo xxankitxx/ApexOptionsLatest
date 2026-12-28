@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import datetime
+from math import isfinite
 from types import SimpleNamespace
 import time
 
@@ -32,14 +33,43 @@ class _NoFilter:
 class _ObservedPred(Pred):
     """Use the original forecast math on transmitted edges only, without training."""
 
+    _REASONS = {
+        "empty": "No contracts were scored in that update",
+        "other_side": "Only the opposite side was scored at this strike",
+        "not_scored": "This contract was absent from the scored set",
+        "no_calibrated": "The calibrated edge was missing",
+        "no_raw": "The raw edge was missing",
+        "stale": "The edge came from an earlier forecast second",
+        "unverified": "The forecast time could not be verified",
+    }
+
     def __init__(self):
         self.led, self.fired, self.why, self.miss = None, {}, {}, {}
         self.variant_only = ()
         self._exit_book = None
+        self.now, self.checked_s, self._expiry = None, None, None
+        self.native_state, self._requests, self._request_at = {}, {}, None
         # _private_context shallow-copies the model. Share the counters with
         # that copy, never the transient choice of which book is checking.
         self.exit_gaps = Counter()
+        self.exit_diagnostics = {}
         self._last_gap = {}
+
+    def before_decisions(self, originals, variants, checked_s, expiry):
+        # _pred_feed sees native holdings AND pending orders before decisions.
+        # Keep that selection for the forecast second. A sale or cancellation
+        # between lookups cannot retroactively turn it into a private request.
+        self.checked_s, self._expiry = checked_s, expiry
+        stamp = (self.now, expiry, int(checked_s))
+        if self._request_at != stamp or self.now is None:
+            self._request_at = stamp
+            for name in PRED:
+                old = originals[name]
+                request = old.pos or old.ctl.get("pending_entry")
+                state = "holding another contract" if old.pos else ("another entry pending" if request else "flat")
+                self._requests[name] = (request or {}).get("key"), state
+        self.native_state = {name: state for name, (key, state) in self._requests.items()
+                             if variants[name].pos and variants[name].pos["key"] != key}
 
     def void(self, name, gx, d):
         self._exit_book = name
@@ -51,14 +81,68 @@ class _ObservedPred(Pred):
     def edge_of(self, strike, rr, calibrated=False):
         edge = super().edge_of(strike, rr, calibrated)
         name = self._exit_book
-        if edge is None and name in self.variant_only:
-            # Several engine cycles can use one forecast update. Count only
-            # an actual exit lookup, once per missing contract and forecast.
-            mark = (self.now, strike, rr)
-            if self._last_gap.get(name) != mark:
-                self._last_gap[name] = mark
-                self.exit_gaps[name] += 1
+        if name in self.variant_only:
+            # Native forecasts run once per integer second. Only report a
+            # stale lookup when we can compare its clock with an actual check.
+            reason = None
+            if edge is None:
+                if (strike, rr) in self.cur:
+                    reason = "no_calibrated" if calibrated else "no_raw"
+                elif (strike, 1 - rr) in self.cur:
+                    reason = "other_side"
+                else:
+                    reason = "not_scored" if self.cur else "empty"
+            elif self.checked_s is not None:
+                if self.now is None or not isfinite(self.now) or self.now > self.checked_s:
+                    reason = "unverified"
+                elif int(self.now) < int(self.checked_s):
+                    reason = "stale"
+            if reason:
+                self._record_gap(name, strike, rr, reason)
+        # Never substitute a nearby strike, opposite side, raw edge or an
+        # invented forecast. Even a stale transmitted edge stays unchanged.
         return edge
+
+    def _record_gap(self, name, strike, rr, reason):
+        # Only record actual exit queries. Many cycles can consult the same
+        # forecast. Keep bounded detail, independent of session length.
+        mark = (self.now, self._expiry, strike, rr)
+        if self._last_gap.get(name) == mark:
+            return
+        self._last_gap[name] = mark
+        if reason not in ("stale", "unverified"):
+            self.exit_gaps[name] += 1
+        point = dict(reason=reason, forecast_s=self.now, checked_s=self.checked_s,
+                     strike=strike, rr="CE" if rr == 0 else "PE", expiry=self._expiry,
+                     native=self.native_state.get(name))
+        record = self.exit_diagnostics.setdefault(name, dict(first=point, reasons=Counter()))
+        record["last"] = point
+        record["reasons"][reason] += 1
+
+    def exit_warning(self, name):
+        record = self.exit_diagnostics.get(name)
+        if not record:
+            return None, ""
+
+        def describe(point):
+            t = point["checked_s"]
+            when = datetime.fromtimestamp(t, config.IST).strftime("%H:%M:%S") + " IST" if t else "time unavailable"
+            return (f"{when} · {point['strike']:g} {point['rr']} · original {point['native'] or 'unknown'}. "
+                    f"{self._REASONS[point['reason']]}.")
+
+        first, last = record["first"], record["last"]
+        missing = self.exit_gaps[name]
+        stale = sum(record["reasons"].values()) - missing
+        notes = []
+        if missing:
+            notes.append(f"Missing exit forecast on {missing} forecast update{'s' if missing != 1 else ''}.")
+        if stale:
+            notes.append(f"Stale or unverified exit forecast on {stale} update{'s' if stale != 1 else ''}.")
+        notes.append("First check affected at " + describe(first))
+        if first is not last:
+            notes.append("Latest at " + describe(last))
+        notes.append("Net difference hidden.")
+        return dict(first=dict(first), last=dict(last), reasons=dict(record["reasons"])), " ".join(notes)
 
 
 def _action(book):
@@ -174,10 +258,8 @@ class Comparison:
             self.pred.cur = {(k, r): dict(edge=e, edge_cal=c) for k, r, e, c in edges}
             _remember(self.pred, sig)
             ctx["pred"] = self.pred
-            # Forecast selection precedes native book decisions. Compare the
-            # contracts held before this frame, even on a native close.
-            variant_only = tuple(n for n in PRED if self.variants.books[n].pos
-                                 and self.variants.books[n].pos["key"] != (self.books[n].pos or {}).get("key"))
+            self.pred.before_decisions(self.books, self.variants.books, t, self.w0)
+            variant_only = tuple(self.pred.native_state)
         for name, (ctl, pos, closed, capital) in row["updates"].items():
             b = self.books[name]
             b.ctl, b.pos, b.capital = ctl, pos, capital
@@ -246,13 +328,11 @@ class Comparison:
                         side["issue"] = "Unfinished at shutdown. Booked amount only."
             if name in self.mismatch:
                 variant.update(net=None, issue=self.mismatch[name])
-            gaps = self.pred.exit_gaps[name]
-            if gaps:
-                warning = (f"Missing exit forecast for a shadow-only contract on {gaps} "
-                           f"forecast update{'s' if gaps != 1 else ''}. Net difference hidden.")
+            detail, warning = self.pred.exit_warning(name)
+            if warning:
                 variant["issue"] = " ".join(filter(None, (variant["issue"], warning)))
             books[name] = dict(rule=PROFILES[name], native=native, variant=variant,
-                               forecast_exit_gaps=gaps,
+                               forecast_exit_gaps=self.pred.exit_gaps[name], forecast_exit_detail=detail,
                                veto=self.counts[name]["veto"], unknown=self.counts[name]["unknown"])
         issues = list(self.problems)
         gaps = max(0, health.get("sent", self.seq) - self.seq) if status == "Interrupted" else 0

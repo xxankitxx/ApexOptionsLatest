@@ -140,10 +140,12 @@ test('rows, journal and snapshot are the same as before the change for the same 
   assert.ok(sb.journal.stages.length>=1&&sb.journal.stages[0][1].fill&&sb.journal.stages[0][1].close,'fill and close stages');
   assert.deepEqual(sb.journal,sa.journal);
   const size=x=>x.replace(/"bytes":\d+/,'"bytes":0');         // the count of the day's file is larger, nothing else
-  // The session S/R summary is the only new top-level snapshot field.
+  // Project out only the two additive summaries. All pre-existing bytes still match.
   const projected=JSON.parse(b.stored.get(b.snap));
   assert.ok(Object.hasOwn(projected,'extremes'));
+  assert.ok(Object.hasOwn(projected,'srHistory'));
   delete projected.extremes;
+  delete projected.srHistory;
   assert.equal(size(JSON.stringify(projected)),size(a.stored.get(a.snap)));
   a.stop();b.stop();
 });
@@ -159,7 +161,7 @@ test('worker log: start, session, a failure with its place, the end; never a pub
   r.send(6,2);assert.equal(r.read().health.snapshotFailures,1);
   r.pipe.emit('close');r.pipe=null;
   assert.match(r.err.at(-1),/observer input closed by the gateway after 3 publications/);
-  assert.ok(r.err.some(l=>/observer work over \d+ s: 3 publications, 3 rows · processor ms a second: parse /.test(l)));
+  assert.ok(r.err.some(l=>/observer work over \d+ s: 3 publications, 3 rows · elapsed ms a second: parse /.test(l)));
   assert.ok(r.err.every(l=>!l.includes('DO-NOT-LOG')&&!l.includes('published_s')&&l.length<420&&l.endsWith('\n')));
   r.stop();
 });
@@ -299,5 +301,28 @@ test('on a real disk the day record is one open file: every row whole, the count
     assert.ok(!fs.existsSync(dir));
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('independent S/R paper observer writes its terminal checkpoint and fails closed on a damaged journal',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'apex-sr-test-'));
+  const env={APEX_SR_PAPER:JSON.stringify({start:100000,stop:10,target:20,hold:1800,
+    entry:'09:25',zeroEnd:'14:45',zeroFlat:'15:00',flat:'15:40'})};
+  const r=rig({env,disk:dir});
+  const log=path.join(dir,'sr-paper-'+day+'.jsonl');
+  try{
+    r.send(2,0);
+    assert.equal(r.read().srPaper.start,100000);
+    r.send(4,1,{phase:'CLOSED',feed:'DONE'});
+    // 28 Dec: the close alone adds no row and no snapshot to the day's record; the end stands in the book's own journal.
+    assert.equal(r.read().analysis?.terminal,undefined);
+    const end=JSON.parse(fs.readFileSync(log,'utf8').trim());
+    assert.equal(end.account.closed,0);
+    assert.equal(end.events.at(-1).kind,'end');
+    r.start();r.send(6,2,{phase:'CLOSED',feed:'DONE'});
+    assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,1);
+    fs.appendFileSync(log,'{partial');
+    r.start();r.send(8,3);
+    assert.equal(r.read().srPaper.disabled,true);assert.ok(r.read().journal);
+  }finally{r.stop();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
 console.log({passed,failed});
 process.exitCode=failed?1:0;

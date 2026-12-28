@@ -569,5 +569,17 @@
     const x=saved?.extremes;
     return x && same(s,saved) && x.last<=saved.at ? x : null;
   }
-  window.SessionPanel={load,choose,paint,clear,backupCharts,dayExtremes};
+  function dayHistory(s){
+    const x=saved?.srHistory;
+    return x && same(s,saved) && x.last<=saved.at ? x : null;
+  }
+  function dayInterrupted(s){
+    const h=saved?.health;
+    return !!(h && same(s,saved) && (h.skipped>0 || h.gaps>0 || h.ageRejected>0 || h.restoreFailures>0));
+  }
+  function dayPaper(s){
+    const x=saved?.srPaper;
+    return x?.v===1 && same(s,saved) && x.day===saved.day && x.at===saved.at ? x : null;
+  }
+  window.SessionPanel={load,choose,paint,clear,backupCharts,dayExtremes,dayHistory,dayInterrupted,dayPaper};
 })();

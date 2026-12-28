@@ -506,6 +506,67 @@
       age_s:s.published_s-q[2],offBand:true};
   }
 
+  // The S/R observer has its own capital and holding. Never borrow a price,
+  // quantity, expiry or account balance from the lead book. An answer with
+  // "why" may describe a fresh reference quote, but it is never a fill.
+  function shadowQuote(s,leg,after,cash){
+    let ref={};
+    const fail=why=>({...ref,why});
+    try{
+      const t=s?.published_s,day=s?.now?.slice(0,10),buy=leg?.qty===undefined;
+      if(!positive(t)||!day||s.mode!=='live'||s.feed!=='LIVE'||s.blackout?.on||
+         s.phase==='CLOSED'||s.phase==='PRE'||s.conductor?.inputs?.paused)
+        return fail('Waiting for live market data');
+      if(!leg||!units(leg.strike)||leg.strike%50!==0||!rights.includes(leg.rr)||
+         typeof leg.expiry!=='string'||!/^\d{4}-\d\d-\d\d$/.test(leg.expiry)||
+         leg.expiry!==s.w0||leg.expiry<day||leg.key!==contract(s,leg)||!(minutesLeft(s)>0)||
+         new Date(leg.expiry+'T00:00:00Z').toISOString().slice(0,10)!==leg.expiry||
+         new Date((t+19800)*1000).toISOString().slice(0,10)!==day)
+        return fail('Contract or expiry unavailable');
+      const k=id(leg.strike,leg.rr),byKey=heroMap(s);
+      const src=window.ApexLevels?.source?.(s)?.a;
+      const usable=src?.expiry===leg.expiry&&src.day===day&&src.generation===s.reconnects&&age(t,src.made,3.5);
+      const c=usable?src.context:null,d=c?.depth?.[k];
+      const h=buy?byKey.get(k):heldQuote({...s,pos:leg},byKey,c,src?.made);
+      if(!freshContract(s,h))return fail('No unique fresh quote');
+      const heroAt=t-h.age_s;
+      ref={bid:h.bid,ask:h.ask,quoteAt:heroAt};
+      if(!units(s.lot_size)||!units(s.slice_limit))return fail('Lot size or order slice unavailable');
+      if(!buy&&(!units(leg.qty)||leg.qty%s.lot_size))return fail('Invalid held quantity');
+      if(buy&&!positive(cash))return fail('No funded balance');
+      // Bid and ask quantities in a later hero packet constrain older
+      // ladders. Do not borrow the rest of the ladder after the top shrinks.
+      const lad=bidLadder(s,h,d,src?.made,leg.qty);
+      if(!lad.bids&&(buy||!lad.top))return fail(lad.why||'Depth unavailable');
+      const {quoteAt,depthAt}=lad;
+      // A current independent bid is usable on its own. An older top
+      // cannot override conflicting evidence at the same or a later time.
+      if(!lad.bids&&d&&(!positive(d.stamp)||d.stamp>=depthAt-.00005))
+        return fail('Conflicting depth at or after the top bid');
+      // A hero age is rounded to 100 microseconds. The entire range of
+      // possible times must be later than the trigger, on both sides.
+      if(after!=null&&(!positive(after)||t<=after||quoteAt<=after+.00005||depthAt<=after+.00005))
+        return fail('Waiting for a new quote and depth after the decision');
+      let qty=leg.qty,ladder=lad.bids||lad.top;
+      if(buy){
+        if(!units(h.aqty))return fail('Ask quantity unavailable');
+        ladder=capped(d.asks,h.aqty);
+        if(heroAt>d.received+.00005&&h.aqty<d.asks[0][1]){
+          const next=(Math.floor(h.aqty/s.lot_size)+1)*s.lot_size,gross=next*ladder[0][0];
+          if(gross+fees(next,gross,true,s.slice_limit)<=cash+1e-8)
+            return fail('Ask size fell before the next depth update');
+        }
+        qty=affordable(cash,s.lot_size,s.slice_limit,ladder);
+        if(!units(qty))return fail(qty===0?'One lot exceeds available cash':'Full all-in ask depth unavailable');
+      }
+      const px=sweep(ladder,qty,buy);
+      if(!positive(px))return fail('Insufficient full-size depth');
+      if(buy&&px*qty+Math.round(fees(qty,px*qty,true,s.slice_limit)*100)/100>cash+1e-8)
+        return fail('Rounded buy fee exceeds available cash');
+      return {...ref,quoteAt,depthAt,qty,price:px};
+    }catch{return fail('Invalid market depth or contract');}
+  }
+
   // Idea 3 (docs 181 section 7). Follow every displayed PRICE across updates
   // instead of only an unchanged best price, so a wall that is traded
   // through, cancelled or re-posted a tick away stays one described event.
@@ -1211,5 +1272,5 @@ micro:microView,pivots:distinct,common:source?.common||[],
     return {sample};
   }
   window.ApexResearch={pauseCauses,create,writers,costContext,move,required,sweep,fees,scenarios,termView,termChanges,priceCandidate,exits,affordable,micro,bookEvents,origin,
-    walk,proceeds,exitView,impact,models,heldBasis,heldResult};
+    walk,proceeds,exitView,impact,models,heldBasis,heldResult,shadowQuote};
 })();

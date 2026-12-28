@@ -469,7 +469,10 @@ class Voice:
             if pos.get("lock_armed"):
                 level("LOCK", "profit lock", "print", pos.get("lock_floor"))
             else:
-                level("LOCK_ARM", "profit lock starts here", "print", e*(1+params["lock_pct"]/100))
+                # Display only. Match the live card's upward paisa rounding.
+                # The fresh-price comparison and arming stay in paper.py.
+                trigger = math.ceil(e * (1 + params["lock_pct"] / 100) * 100 - 1e-6) / 100
+                level("LOCK_ARM", "profit lock starts here", "print", trigger)
         return r, levels
 
     def _hold(self, ctx, pos, now):

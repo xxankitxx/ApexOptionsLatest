@@ -48,7 +48,21 @@ const tickQ = [];
 let S = null;
 const last = {};            // id -> last ltp
 const legs = {};            // id -> {el, px}
-const ATM = { ce: -1, pe: -1, ba: {} };   // ids of this week's ATM call / put and their last bid / ask (header tiles)
+const ATM = { ce: -1, pe: -1 };
+// /ws/ticks reports age of the packet, not time of the last execution. Preserve
+// that age through the instrument-list queue and across state heartbeats.
+const QUOTE_MS = 4500;
+let quotes = Object.create(null), tickDown = false;
+const validPrice = (x) => Number.isFinite(x) && x > 0;
+const recentQuote = (q, now) => !tickDown && q && now >= q.at && now - q.at <= QUOTE_MS;
+const twoSided = (q) => validPrice(q?.bid) && validPrice(q.ask) && q.ask >= q.bid;
+function heldQuote(p, now) {
+  const q = quotes[p.id], owner = q?.owner;
+  if (!owner || !recentQuote(q, now) || INST[p.id]?.key !== p.key) return null;
+  return owner === p || owner.key === p.key && (owner.t_in ?? owner.time_in) === (p.t_in ?? p.time_in) &&
+    owner.trigger_t === p.trigger_t && owner.src === p.src && owner.source_instance === p.source_instance &&
+    owner.exit_plan === p.exit_plan ? q : null;
+}
 let heroSig = "";
 const ages = [];
 let sound = false, actx = null, master = null, lastEvKey = "", tapePrimed = false, flashAt = -1e9, flashDir = 1;
@@ -96,7 +110,8 @@ async function loadInstruments() {
     const d = await (await fetch("/api/instruments")).json();
     if (prevV !== -1 && prevV !== d.version) {
       for (const k in last) delete last[k];
-      ATM.ce = -1; ATM.pe = -1; ATM.ba = {};
+      ATM.ce = -1; ATM.pe = -1; quotes = Object.create(null);
+      for (const key of ["topFut","topCE","topPE","topFutInfo","topCEInfo","topPEInfo"]) put($(key), "—");
     }
     INST = {}; for (const it of d.items) INST[it.id] = it;
     instrumentIds.clear();
@@ -105,16 +120,18 @@ async function loadInstruments() {
       if (!instrumentIds.has(key)) instrumentIds.set(key, +id);
     }
     REGV = d.version;
+    if (S) setAtmIds(S);
     if (tickQ.length) {
       const pending = tickQ.splice(0, tickQ.length);
       for (const batch of pending) {
         if (batch.v === REGV) {
-          for (const r of batch.rows) onTick(r);
+          for (const r of batch.rows) onTick(r, batch.at);
         } else if (batch.v > REGV) {
           tickQ.push(batch);
         }
       }
     }
+    if (S) paintQuoteStrip();
   } catch (e) { /* retried on next version change */ }
 }
 
@@ -125,14 +142,26 @@ function retry(name, fn) {
   setTimeout(fn, Math.min(10000, base * (0.75 + 0.5 * Math.random())));
 }
 
+function tickSampleAt(d, received) {
+  // Older gateways have no packet clock. Newer ones stamp the sampling
+  // instant, so a delayed batch cannot renew a stale quote on arrival.
+  if (!Number.isFinite(d.gateway_time_s)) return received;
+  const offset = localGateway() ? (live.skew || 0) : live.quick;
+  if (!Number.isFinite(offset)) return received;
+  const at = 1000 * (d.gateway_time_s + offset);
+  return at > received + 250 ? 0 : Math.min(received, at);
+}
+
 function connectTicks() {
-  const ws = new WebSocket(`ws://${location.host}/ws/ticks`);
-  ws.onopen = () => { tries.ticks = 0; REGV = -2; };      // a system started again can give the same number to another list (K2-6)
+  const ws = new WebSocket(`ws://${location.host}/ws/ticks?clock=1`);
+  ws.onopen = () => { tries.ticks = 0; REGV = -2; tickQ.length = 0; };      // a system started again can give the same number to another list (K2-6)
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (!d.r) return;
+    const at = tickSampleAt(d, Date.now());
+    tickDown = false;
     if (d.v !== REGV || loading) {
-      tickQ.push({ v: d.v, rows: d.r });
+      tickQ.push({ v: d.v, rows: d.r, at });
       if (tickQ.length > 512) tickQ.shift();
       if (!loading) {
         loading = true;
@@ -146,33 +175,51 @@ function connectTicks() {
       }
       return;
     }
-    for (const r of d.r) onTick(r);
+    for (const r of d.r) onTick(r, at);
   };
-  ws.onclose = () => retry("ticks", connectTicks);
+  ws.onclose = () => { tickDown = true; retry("ticks", connectTicks); };
 }
 
-function onTick([id, ltp, bid, ask, bq, aq, ttq, oi, age]) {
+function onTick([id, ltp, bid, ask, bq, aq, ttq, oi, age], received = Date.now()) {
   ages.push(age); if (ages.length > 500) ages.shift();
-  if (ltp === null) return;
+  if (!validPrice(ltp) || !Number.isFinite(age) || age < 0) return;
+  const q = quotes[id] ??= {};
+  q.at = received - age; q.px = ltp; q.bid = bid; q.ask = ask; q.owner = null;
   const prev = last[id]; last[id] = ltp;
   const it = INST[id];
-  if (it && it.key === "NIFTY|FUT" && ltp > 0) {
+  if (it && it.key === "NIFTY|FUT") {
     paintPx($("fut"), ltp, prev);   // 29 Oct: never paint a 0 / missing print
+    paintQuoteStrip(id);
     updateDayRange();
   }
-  if (it && it.key === "NIFTY|SPOT") hdrNum("spot", ltp);           // the Spot tile flashes on its own ticks
+  if (it && it.key === "NIFTY|SPOT") {
+    hdrNum("spot", spotNow(S));
+    paintQuoteStrip(id);
+  }
   if (id === ATM.ce || id === ATM.pe) {                             // the ATM CE / PE tiles likewise
-    ATM.ba[id] = [bid, ask];
     hdrNum(id === ATM.ce ? "atmce" : "atmpe", ltp);
+    paintQuoteStrip(id);
   }
   const L = legs[id];
   if (L) {
     paintPx(L.px, ltp, prev, !!(S && S.pos && S.pos.id !== id));   // while holding, only the held leg flashes
     put(L.ba, `${fmt(bid)} / ${fmt(ask)}`);
   }
-  if (S && S.pos && S.pos.id === id) {
-    livePos(ltp);
-    if (Date.now() - (onTick.at || 0) >= 250) { onTick.at = Date.now(); window.ApexTrade?.refresh(ltp); }
+  if (S?.pos?.id === id && it?.key === S.pos.key && recentQuote(q, Date.now()) &&
+      window.ApexTrade?.observe?.(S.pos, ltp, q.at)) {
+    // Record every accepted high/low above. A burst gets one trailing paint
+    // with the newest packet. A sale or new purchase invalidates this owner.
+    q.owner = S.pos;
+    if (!onTick.queued) {
+      onTick.queued = true;
+      requestAnimationFrame(() => {
+        onTick.queued = false;
+        const held = S?.pos && heldQuote(S.pos, Date.now());
+        if (!held) return;
+        const view = window.ApexTrade.refresh();
+        if (view?.state === "live" && validPrice(view.now)) livePos(view.now, true, false, view.premiumHigh);
+      });
+    }
   }
 }
 
@@ -192,7 +239,9 @@ function paintPx(el, v, prev, quiet) {
 // {"hb":1, engine_age_ms, feed_age_ms} frame when the engine's state has not changed for 1 s.
 const live = { at: Date.now(), engineAge: undefined, feedAge: undefined, open: false, everOpen: false };
 function noteAges(d) {
-  live.at = Date.now();
+  live.at = Date.now() - (live.transit || 0);
+  live.heard = performance.now();
+  live.accepted = (live.accepted || 0) + 1;
   live.engineAge = d.engine_age_ms; live.feedAge = d.feed_age_ms; live.loginRefused = !!d.login_refused;
 }
 
@@ -215,7 +264,7 @@ function installState(d) {
   // delivery. Repeated reads and healthy heartbeats cannot buy it new time.
   const spent=d.mode==='live' && Number.isFinite(d.gateway_time_s)
     ? Math.max(0,1000*(d.gateway_time_s-d.published_s)) : 0;
-  const observed=Date.now()-spent;
+  const observed=Date.now()-spent-(live.transit || 0);
   live.sourceSeen=S?.mode===d.mode && S?.published_s===d.published_s && Number.isFinite(live.sourceSeen)
     ? Math.min(live.sourceSeen,observed) : observed;
   live.rejected='';
@@ -247,30 +296,101 @@ function newerPage() {
   fetch("/api/build", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((b) => { if (b?.label && own !== "build " + b.label) location.reload(); }).catch(() => {});
 }
 
-// A slow page: copies wait in line and would be drawn one by one, each older than the last, all called live (K6-7).
-// A copy that waited over 1.5 s longer than the quickest one is thrown away unread; the newest follows at once.
+// A slow page can queue old state frames for many seconds. They never get a
+// new timestamp just because the queue persisted. Loopback shares our clock.
+// For a remote viewer only an independent bounded HTTP read can rebase it.
+function localGateway() {
+  return typeof location !== "undefined" && ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
+}
+
 function waited(d) {
+  live.transit = 0;
   if (!Number.isFinite(d.gateway_time_s)) return false;
-  const late = Date.now() / 1000 - d.gateway_time_s, p = performance.now();
-  live.quick = Math.min(live.quick ?? late, late);
-  if (late - live.quick <= 1.5) { live.skipFrom = 0; return false; }
-  if (p - (live.skipFrom ||= p) < 5000) return true;
-  live.quick = late; live.skipFrom = 0; return false;      // no queue lasts this long: a clock was set
+  const late = Date.now() / 1000 - d.gateway_time_s;
+  if (localGateway()) {
+    // The page and the gateway read one clock, yet a browser can lag a Windows clock correction by up to a
+    // minute. A queue drains in a burst; a set clock shows the same offset on frames that keep their rhythm.
+    const off = late - (live.skew || 0), p = performance.now(), k = live.step;
+    if (off >= -.25 && off <= 1.5) live.step = null;
+    else if (k && Math.abs(late - k.late) <= .3 && Math.abs((p - k.p) / 1000 - (d.gateway_time_s - k.g)) <= .3) {
+      if (++k.n >= 3 && p - k.p >= 3000) { live.skew = late; live.step = null; }
+      else return true;
+    } else { live.step = {late, p, g:d.gateway_time_s, n:1}; return true; }
+    live.quick = live.skew || 0;
+  } else live.quick = Math.min(live.quick ?? late, late);
+  live.transit = 1000 * Math.max(0, late - live.quick);
+  return live.transit > 1500;
+}
+
+async function recoverState() {
+  const old = live.socket, start = performance.now();
+  if (!old || live.probing || start < (live.probeAfter || 0) ||
+      start - (live.heard ?? live.connecting) < STALE_MS ||
+      (S && S.mode !== "live") || old.readyState === 3 ||
+      (old.readyState === 0 && start - live.connecting < 12000)) return;
+  // A healthy heartbeat with a stopped feed/engine is not a broken socket.
+  // Detach the queue first. Under load an HTTP snapshot can itself be
+  // delayed, and waiting on it would keep the screen on the stalled stream.
+  const seq = live.accepted, abort = new AbortController();
+  live.probing = true;
+  live.probeAfter = start + (live.retryDelay || 6000);
+  live.retryDelay = Math.min(24000, (live.retryDelay || 6000) * 2);
+  const deadline = setTimeout(() => abort.abort(), 3000);
+  try {
+    live.socket = null;
+    live.open = false;
+    old.close();
+    connectState();
+    const ws = live.socket;
+    const response = await fetch("/api/state", {cache:"no-store", signal:abort.signal});
+    if (!response.ok) return;
+    const d = await response.json(), took = performance.now() - start;
+    if (live.socket !== ws || seq !== live.accepted || ws.readyState > 1 ||
+        took > 1500 || d?.mode !== "live" || !d.now || !Number.isFinite(d.gateway_time_s) ||
+        !Number.isFinite(d.published_s) || d.published_s <= 0 ||
+        S && d.published_s <= S.published_s) return;
+    const age = 1000 * (d.gateway_time_s - d.published_s);
+    if (age < -250 || age + took > STALE_MS) return;
+    if (!localGateway()) live.quick = Date.now()/1000 - d.gateway_time_s - took/1000;
+    if (waited(d) || age + live.transit > STALE_MS) return;
+    noteAges(d);
+    installState(d);
+  } catch (e) {
+    // The normal stale warning stays visible. Retry on the next budget.
+  } finally {
+    clearTimeout(deadline);
+    live.probing = false;
+  }
 }
 
 function connectState() {
   const ws = new WebSocket(`ws://${location.host}/ws/state`);
-  ws.onopen = () => { tries.state = 0; live.open = live.everOpen = true; newerPage(); };
+  live.socket = ws;
+  live.connecting = performance.now();
+  live.heard = null;
+  ws.onopen = () => { if (ws !== live.socket) return; tries.state = 0; live.open = live.everOpen = true; newerPage(); };
   ws.onmessage = (m) => {
+    if (ws !== live.socket) return;
     try {
       const d = JSON.parse(m.data);
-      if (waited(d)) return;
+      if (waited(d)) {
+        // A busy message queue can outpace timers. Use the same bounded
+        // recovery here, only when the state stream itself has gone stale.
+        if (performance.now() - (live.heard ?? live.connecting) >= STALE_MS) void recoverState();
+        return;
+      }
+      live.retryDelay = 6000;
       noteAges(d);
       if (d.hb || nil(d.now)) { checkStale(); return; }
       installState(d);
     } catch (e) { console.log(e); }
   };
-  ws.onclose = () => { live.open = false; checkStale(); retry("state", connectState); };
+  ws.onclose = () => {
+    if (ws !== live.socket) return;
+    live.open = false;
+    checkStale();
+    retry("state", () => { if (ws === live.socket) connectState(); });
+  };
 }
 
 const STALE_MS = 4500;
@@ -313,6 +433,7 @@ function checkStale() {
   if (!nil(live.feedAge)) $("health").title = `feed health · feed heartbeat ${fmt(live.feedAge / 1000, 1)} s old`;
 }
 setInterval(checkStale, 250);
+setInterval(recoverState, 1000);
 
 let futHi = null, futLo = null;
 let futDay = null;
@@ -422,6 +543,7 @@ setInterval(updateLiveHold, 1000);
 
 setInterval(() => {
   const el = $("lat"), dot = $("dot");
+  if (S) paintQuoteStrip();  // age a quiet or disconnected leg independently of the other three
   // The light is red whenever the page says so in words: data stopped (K6-11), or the recording stopped, the quotes frozen or the
   // feed in its slow mode (docs/194 panels 10 and 246: these stood only in a closed fold).
   if (isStale()) { ages.length = 0; dot.className = "bad"; return; }
@@ -524,6 +646,42 @@ function vixBeside(vix, prev, fear) {
   return [`${delta(vix, prev)}${fear ? "<i>FEAR</i>" : ""}`,
     `India VIX${nil(prev) ? "" : `: ${sgn(vix - prev)} since yesterday's close`}${fear ? `. FEAR: at or above ${H.VIX_HOT}` : ""}.`];
 }
+function setAtmIds(s) {
+  const prefix = validPrice(s.atm) && s.w0 ? `NIFTY|OPT|${s.w0}|${Math.round(s.atm)}|` : "";
+  ATM.ce = prefix ? idOf(prefix + "CE") : -1;
+  ATM.pe = prefix ? idOf(prefix + "PE") : -1;
+}
+function paintQuoteStrip(changed) {
+  const now = Date.now(), s = S || {}, closed = s.phase === "CLOSED";
+  const halted = closed ? "Closed" : isStale() ? "Paused" : tickDown ? "Feed reconnecting" : "";
+  const all = changed === undefined;
+  const spot = quotes[idOf("NIFTY|SPOT")], fid = idOf("NIFTY|FUT");
+  function show(name, id, fallback) {
+    const q = quotes[id], active = recentQuote(q, now);
+    const snap = !active && validPrice(fallback), px = snap ? fallback : q?.px;
+    let info = halted, stale = !!halted;
+    if (!info && !validPrice(px)) info = id < 0 ? "Awaiting contract" : "Awaiting price";
+    else if (!info && !active) {
+      info = snap ? "Last known" : `Last · ${Math.ceil((now - q.at) / 1000)}s old`;
+      stale = true;
+    } else if (!info && name === "topFut") {
+      info = recentQuote(spot, now) ? `${sgn(px - spot.px)} vs spot` : "Last traded price";
+    } else if (!info) {
+      info = twoSided(q) ? `Bid ${fmt(q.bid)} · Ask ${fmt(q.ask)}` : "Bid / ask unavailable";
+    }
+    const el = $(name);
+    put(el, validPrice(px) ? fmt(px) : "—");
+    put($(name + "Info"), info);
+    el?.parentElement?.classList.toggle("q-stale", stale);
+  }
+  if (all || changed === fid || changed === idOf("NIFTY|SPOT")) show("topFut", fid, s.fut_ltp);
+  if (all || changed === ATM.ce) show("topCE", ATM.ce);
+  if (all || changed === ATM.pe) show("topPE", ATM.pe);
+  if (all) {
+    put($("topStrike"), validPrice(s.atm) ? fmt(s.atm, 0) : "—");
+    put($("topExpiry"), s.w0 ? `Expires ${dmy(s.w0)}` : "Expiry pending");
+  }
+}
 function renderHeader(s, now) {
   // ── Spot: gold numeral; sub-line = change vs previous close (green/red) ─────────────────
   const spot = spotNow(s);
@@ -541,21 +699,24 @@ function renderHeader(s, now) {
   // ── ATM CE / PE: this week's at-the-money call and put, the last print from the tick stream ──
   // (the engine's "atm" strike and "w0" expiry pick the contract; the numeral is painted by onTick)
   const K = s.atm, hs = s.heroes || [];
+  setAtmIds(s);
+  paintQuoteStrip();
   for (const rr of ["CE", "PE"]) {
     const lc = rr.toLowerCase();
-    const id = nil(K) || !s.w0 ? -1 : idOf(`NIFTY|OPT|${s.w0}|${Math.round(K)}|${rr}`);
-    ATM[lc] = id;
+    const id = ATM[lc];
     const px = id >= 0 ? last[id] : undefined, h = id >= 0 ? hs.find(x => x.id === id) : undefined;
     const held = !!(s.pos && id >= 0 && s.pos.id === id), tile = $(`t-${lc}`);
     tile.classList.toggle("nodata", nil(px));
     tile.classList.toggle("held", held);
     $(`${lc}held`).hidden = !held;
     hdrNum(`atm${lc}`, px);
+    const flag = $(rr === "CE" ? "topCEHeld" : "topPEHeld");
+    if (flag) flag.hidden = !held;
     const kTxt = nil(K) ? "" : `· ${fmt(K, 0)}`;
     if ($(`${lc}k`).textContent !== kTxt) $(`${lc}k`).textContent = kTxt;
-    const ba = ATM.ba[id];
+    const ba = quotes[id];
     setHTML($(`${lc}sub`), nil(px) ? `<span class="mist">${nil(K) ? (s.phase === "PRE" ? "chain after the open" : "no chain yet") : id < 0 ? "contract not in the feed" : "waiting for a print"}</span>` :
-      (ba ? `<b class="ba">${fmt(ba[0])} / ${fmt(ba[1])}</b>` : "") +
+      (recentQuote(ba, Date.now()) && twoSided(ba) ? `<b class="ba">${fmt(ba.bid)} / ${fmt(ba.ask)}</b>` : "") +
       (h ? `<span class="mist">Δ <b>${fmt(h.delta, 2)}</b> IV <b>${fmt(h.iv, 1)}</b></span>` : ""));
     const ttl = nil(K) ? `This week's at-the-money ${rr === "CE" ? "call" : "put"}: last traded price, straight from the tick stream.` :
       `NIFTY ${Math.round(K)} ${sideWord(rr)}, expiry ${s.w0} (this week's at-the-money ${rr === "CE" ? "call" : "put"}). Last traded price from the tick stream; below it the bid / ask, delta and IV.`;
@@ -699,7 +860,7 @@ const idOf = (key) => instrumentIds.get(key) ?? -1;
 function isSpotMode(s) { return !!((s && s.params) || {}).spot_dc; }
 function spotNow(s) {
   const id = idOf("NIFTY|SPOT");
-  return [id >= 0 ? last[id] : null, s?.spot, s?.pos?.spot_now, s?.pos?.on_spot ? s.pos.fut_now : null]
+  return [recentQuote(quotes[id], Date.now()) ? last[id] : null, s?.spot, s?.pos?.spot_now, s?.pos?.on_spot ? s.pos.fut_now : null, last[id]]
     .find(x => Number.isFinite(x) && x > 0) ?? null;
 }
 function spotCorners(s) {
@@ -1443,7 +1604,6 @@ function renderPos(s, now) {
   const p = s.pos;
   document.body.classList.toggle("holding", !!p);
   if (!p) {
-    if (liveT) { clearTimeout(liveT); liveT = 0; }
     if (prevHad && (s.trades || []).length) {
       const t = s.trades[0];
       receipt = { t, until: Date.now() + 60000 };
@@ -1494,9 +1654,9 @@ function renderPos(s, now) {
     return;
   }
   const key = JSON.stringify([p.key,p.t_in ?? p.time_in,p.trigger_t,p.src,p.source_instance,p.exit_plan]);
-  const ltp = p.mark_stale ? p.last : last[p.id] ?? p.last;
+  const held = heldQuote(p, Date.now());
+  const ltp = !p.mark_stale && held && held.at > live.sourceSeen ? held.px : p.last;
   if (key !== posKey) {
-    if (liveT) { clearTimeout(liveT); liveT = 0; }
     const fresh = prevHad === false;               // we saw it flat, then saw it open: a real entry
     posKey = key; pnlBuf.length = 0; receipt = null; tz.cur = tz.cand = ""; bandMode = "";
     st.state = "fresh"; st.nearSince = 0; st.nearOff = 0; st.peakSeen = -1e9; st.bestSeen = -1e9;
@@ -1723,11 +1883,12 @@ function renderRail(s, p, ltp) {
   return { near, locked, lock };
 }
 
-// ── per tick (≤4 Hz) ───────────────────────────────────────────────────────
-let liveAt = 0, liveQ = null, liveT = 0;
+// ── held mark, once per frame or new state ───────────────────────────────────
 // header while a trade is on: the account at the last price, and today's result with the open trade in it
 function liveHeader(p, pa, own, rs, atLast) {
-  const cv = window.ApexTrade?.view?.(), b = (S && S.book) || {}, open = cv?.status === "held" && Number.isFinite(cv.netRs) ? cv.netRs : pa ? own : rs;
+  // The state painter runs before ApexTrade.refresh(), so the previous view
+  // can still be one tick (or an entire purchase) behind this mark.
+  const b = (S && S.book) || {}, open = pa ? own : rs;
   put($("caplabel"), "Equity");
   const cash = Number.isFinite(b.capital_exact) ? b.capital_exact : b.capital;
   put($("cap"), Number.isFinite(cash) && Number.isFinite(open) ? inr(cash + open) : "—");
@@ -1739,23 +1900,11 @@ function liveHeader(p, pa, own, rs, atLast) {
   if ($("daypnl").dataset.h !== dp) { $("daypnl").innerHTML = dp; $("daypnl").dataset.h = dp; }
   $("daypnl").className = "";
 }
-function livePos(ltp, force, old) {       // old = a price known to be old: paint the figures once, no colour, no state
+function livePos(ltp, force, old, observedHigh) {       // old = a price known to be old: paint the figures once, no colour, no state
   const p = S && S.pos; if (!p || !old && (p.mark_stale || isStale()) || !E.pospnl || !E.pospnl.isConnected) return;
-  const t = performance.now();
-  // A pending timer must never overwrite a newer state or a different position.
-  // Track intra-frame highs even when the displayed last price is coalesced.
-  if (Number.isFinite(ltp) && ltp > st.bestPx) {
-    st.bestPx = ltp;
-    put(E.pospeak, fmt(ltp));
-  }
-  const remaining = 250 - (t - liveAt);
-  if (!force && remaining > 0) {
-    liveQ = ltp;
-    if (!liveT) liveT = setTimeout(() => { liveT = 0; livePos(liveQ, true); }, remaining);
-    return;
-  }
-  if (liveT) { clearTimeout(liveT); liveT = 0; }
-  liveAt = t;
+  if (!validPrice(ltp)) return;
+  const high = Math.max(ltp, observedHigh ?? 0);
+  if (high > st.bestPx) { st.bestPx = high; put(E.pospeak, fmt(high)); }
   const qty = p.qty || p.lots * LOT, pts = ltp - p.entry, rs = pts * qty;
   // docs/184, 25 Dec: the big figure is the ACCOUNT's own open money: the price it paid, its buy charge taken off. The
   // rule's figure (what the stops and targets act on) is written under it. A trade without the account's own fill keeps the rule figure.
@@ -1807,7 +1956,7 @@ function livePos(ltp, force, old) {       // old = a price known to be old: pain
   if (E.hudlivemsg && E.hudlivemsg.textContent !== ls.msg) {
     E.hudlivemsg.textContent = ls.msg;
   }
-  drawPosLine(p);
+  if ($("fold-trade")?.open !== false) drawPosLine(p);
 }
 
 // ── canvases ───────────────────────────────────────────────────────────────
@@ -1923,6 +2072,7 @@ const bar = document.querySelector("header.bar");
 if (bar && typeof ResizeObserver !== "undefined") {
   new ResizeObserver(() => {
     document.documentElement.style.setProperty("--bar-height", bar.offsetHeight + "px");
+    document.documentElement.style.setProperty("--strip-height", (document.getElementById("strip")?.offsetHeight || 32) + "px");
   }).observe(bar);
 }
 // The links at the top: a link to a hidden panel hides, and the link last followed is lit. Done here once per change;
@@ -2367,8 +2517,226 @@ function renderHeavy(s) {
   $("hw2").hh = hw2 ? `<small>Other bank and finance stocks · since the close</small>${hw2}` : "";
 }
 
-// closed trades (T04): Held / Qty / Deployed / Return columns, rupees at 20 px, rows coloured by exit reason
+// Closed trades. The account owns the cash result. Rule prices, last trades
+// and this tab's observed scores are separate evidence, with different coverage.
 let tradesSig = "";
+const ttClock = (s) => /^\d\d:\d\d(?::\d\d)?$/.test(s || "") ? s : "—";
+const ttIST = (epoch) => Number.isFinite(epoch) && epoch >= 1e9 && epoch < 1e10
+  ? new Date((epoch + 19800) * 1000).toISOString().slice(11, 19) : "—";
+const ttPositive = (x) => Number.isFinite(x) && x > 0;
+const ttPct = (x) => Number.isFinite(x) ? `${sgn(x, 1)}%` : "—";
+
+function ttScenario(cv) {
+  const rc = cv?.reach, p20 = rc?.p?.["20"], guide = rc?.status === "first_passage_v3_guide";
+  const chips = cv?.chips_checked?.chips;
+  const race = Array.isArray(chips) && chips.length === 3 &&
+    chips.every(c => Array.isArray(c) && Number.isFinite(c[1])) ? prRace(cv) : null;
+  const limit = ttPositive(rc?.minutes) ? ` within ${fmt(rc.minutes, 0)} min` : "";
+  if (race?.checked) return {
+    label: `+20% before stop · ${fmt(race.t, 1)}%${guide ? " guide" : " adjusted"}`,
+    note: `Stop before +20% · ${fmt(race.s, 1)}% · neither ${fmt(race.none, 1)}%${limit}. Adjusted on recorded trades.${guide ? " Outside the model’s historical coverage." : ""}`
+  };
+  if ((guide || ["first_passage_v3", "first_passage_v3_shown"].includes(rc?.status)) &&
+      Number.isFinite(p20) && p20 >= 0 && p20 <= 100) return {
+    label: `+20% before stop · ${fmt(p20, 1)}%${guide ? " guide" : ""}`,
+    note: `Entry estimate of reaching +20% before the stop${limit}.${guide ? " Outside the model’s historical coverage." : ""}`
+  };
+  const tier = String(cv?.tier || "");
+  return { label: "", note: (tier && !/^(HIGHER|LOWER)[ -]ODDS$/.test(tier)
+    ? `Entry class · ${tier === "SUPER-RUNNER" ? "Legacy high score" : tier.replace("-", " ")}. ` : "") +
+    "No verified target estimate recorded." };
+}
+
+// In the receipt keep the observed quote, the rule price and the account's
+// paper price distinct. A best quote need not be executable for every unit.
+const ttDelta = (d) => Math.abs(d) < .005 ? "under 0.01" : fmt(Math.abs(d));
+function ttOutcome(t, account, gross, charge) {
+  if (t.adjustment) return "Account correction. Excluded from wins and losses.";
+  if (!account) return "Only the rule’s prices are recorded. Fees are excluded.";
+  if (!Number.isFinite(account.net)) return "The final result is unavailable.";
+  if (account.unpriced) return "A quote was missing. The account used the rule price for that side.";
+  if (!Number.isFinite(gross)) return "The account result is recorded, but a price or quantity is missing.";
+  if (charge === null) return "The account result is recorded. The fee breakdown is missing.";
+  if (Math.abs(gross - charge - account.net) > .011) return "The published prices and fees do not explain the account result.";
+  if (gross > 0 && account.net < 0) return `Fees of ${inr2(charge)} exceeded the ${inr2(gross)} gain.`;
+  if (gross > 0 && account.net === 0) return "Fees used up the entire gain.";
+  if (gross === 0) return account.net < 0 ? "Bought and sold at the same price. The loss was fees." : "Bought and sold at the same price.";
+  if (gross < 0 && t.pnl_rs > 0) return `The rule showed a gain. The account lost ${inr2(-gross)} before fees.`;
+  if (account.net > 0 && t.pnl_rs < 0) return "Better paper prices turned the rule’s loss into a gain.";
+  const delta = t.fill_exit - t.fill_entry;
+  return `Sold ${ttDelta(delta)} pts ${delta > 0 ? "above" : "below"} the buy price.`;
+}
+
+function ttFillComparison(t, qty, account) {
+  if (!account || t.adjustment || !qty || ![t.entry, t.exit, t.fill_entry, t.fill_exit].every(ttPositive)) return "";
+  const buy = t.fill_entry - t.entry, sale = t.fill_exit - t.exit;
+  const leg = (label, d) => d === 0 ? `${label} at the rule price` :
+    `${label} ${ttDelta(d)} pts ${d > 0 ? "above" : "below"} the rule price`;
+  const effect = (sale - buy) * qty;
+  const kind = account.unpriced ? "A rule price replaced a missing quote." :
+    account.legs.includes("unknown") ? "The pricing method is incomplete." :
+    account.est ? "At least one price is an estimate at the best quote." : "Both prices use the order book for the full quantity.";
+  return `<p>${leg("Bought", buy)}. ${leg("Sold", sale)}. ${kind}<br>Effect on ${qty} units before fees · ${sinr2(Math.abs(effect) < .005 ? 0 : effect)}</p>`;
+}
+
+function ttPath(t, range, qty, buy, sell) {
+  const entry = ttPositive(t.entry) ? t.entry : null;
+  const peak = entry && Number.isFinite(t.peak_pts) && t.peak_pts >= 0 ? entry + t.peak_pts : null;
+  const trough = entry && Number.isFinite(t.worst_pts) && t.worst_pts <= 0 && entry + t.worst_pts > 0
+    ? entry + t.worst_pts : null;
+  const browserHigh = ttPositive(range?.priceHigh) ? range.priceHigh : null;
+  const browserLow = ttPositive(range?.priceLow) ? range.priceLow : null;
+  const seen = (browserHigh || browserLow) && !(browserHigh && browserLow && browserHigh < browserLow);
+  const hi = seen && browserHigh ? Math.max(browserHigh, peak ?? 0) : peak;
+  const lo = seen && browserLow ? Math.min(browserLow, trough ?? Infinity) : trough;
+  // The source may have closed on a different mark, or above the last
+  // observation. Never call the difference an obtainable account profit.
+  const diff = hi && ttPositive(t.exit) ? Math.round((hi - t.exit) * 100) / 100 : null;
+  const gap = diff === null ? "Sale gap unavailable" : diff === 0 ? "Signal sold at high"
+    : `Signal sale ${fmt(Math.abs(diff))} pts ${diff < 0 ? "above" : "below"} high`;
+  const back = diff > 0 && entry && hi > entry && qty ? ` · ${inr((hi - t.exit) * qty)} off high at signal prices before fees` : "";
+  const source = seen ? "Engine and browser samples" : "Engine samples";
+  const premium = `High ${fmt(hi)} · Low ${fmt(lo)}`;
+  const peakTime = peak != null && hi === peak && t.peak_t >= t.t_in && t.peak_t <= t.t_out && ttIST(t.peak_t) !== "—"
+    ? " · high at " + ttIST(t.peak_t) : "";
+  const score = Number.isFinite(range?.high) && Number.isFinite(range?.low) && range.high >= range.low
+    ? `High ${sgn(range.high, 0)} at ${ttClock(range.highAt)} · Low ${sgn(range.low, 0)} at ${ttClock(range.lowAt)}<br>Browser observations from ${ttClock(range.from)} IST`
+    : "No scores saved in this browser for this trade.";
+  const toBuy = hi && ttPositive(buy) ? hi - buy : null;
+  const toSell = hi && ttPositive(sell) ? sell - hi : null;
+  const vsBuy = toBuy === null ? (hi ? "Buy price unavailable" : "No high recorded")
+    : toBuy === 0 ? "High matched the buy price" : `High ${ttDelta(toBuy)} pts ${toBuy < 0 ? "below" : "above"} buy`;
+  const vsSell = toSell === null ? "" : toSell === 0 ? "Sold at the recorded high"
+    : `Sold ${ttDelta(toSell)} pts ${toSell < 0 ? "below" : "above"} high`;
+  return {
+    cell: `<span class="tt-range">${premium}</span><small class="${toBuy < 0 ? "tt-short" : ""}">${vsBuy}</small>${vsSell ? `<small>${vsSell}</small>` : ""}${peakTime ? `<small>High at ${ttIST(t.peak_t)} IST</small>` : ""}`,
+    detail: `<div><b>Observed premium</b>${premium}${peakTime}<br>${source}${!lo ? " · low unavailable" : ""}. The engine starts its peak at the rule entry.<p>${gap}${back}. Samples can miss ticks. A high does not guarantee a sale at that price.</p></div>
+      <div><b>Trade score · −100 to +100</b>${score}</div>`
+  };
+}
+
+// Insert a full-width detail row only on demand. Keep the keyboard target
+// in its original cell, and use the trade identity rather than its row index
+// to restore open details when a new sale arrives.
+function ttOpen(button, open) {
+  const row = button.closest("tr");
+  let extra = row.nextElementSibling;
+  if (!extra?.classList.contains("tt-extra")) {
+    if (!open) return;
+    extra = document.createElement("tr");
+    extra.className = "tt-extra";
+    const cell = extra.insertCell(), panel = button.nextElementSibling;
+    cell.colSpan = 7;
+    panel.hidden = false;
+    cell.appendChild(panel);
+    row.after(extra);
+  }
+  extra.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+}
+
+function ttPaint(body, html) {
+  if (!body._ttBound && body.addEventListener) {
+    body.addEventListener("click", e => {
+      const button = e.target.closest(".tt-toggle");
+      if (button) ttOpen(button, button.getAttribute("aria-expanded") !== "true");
+    });
+    body._ttBound = true;
+  }
+  const opened = new Set(Array.from(body.querySelectorAll?.('.tt-toggle[aria-expanded="true"]') || [], b => b.dataset.trade));
+  const focus = body.contains?.(document.activeElement) ? document.activeElement.dataset?.trade : null;
+  body.innerHTML = html;
+  if (opened.size || focus) for (const b of body.querySelectorAll(".tt-toggle")) {
+    if (opened.has(b.dataset.trade)) ttOpen(b, true);
+    if (b.dataset.trade === focus) b.focus({ preventScroll: true });
+  }
+}
+
+function ttReceipt(t, range, session, i, fallbackLot) {
+  const { time_in, time_out } = t, start = ttClock(time_in), end = ttClock(time_out);
+  const hold = dur(Number.isFinite(t.hold_s) ? t.hold_s :
+    start.length === 8 && end.length === 8 ? hm(end) - hm(start) : null);
+  const lots = Number.isSafeInteger(t.lots) && t.lots > 0 ? t.lots : null;
+  const units = t.qty ?? (lots && fallbackLot ? lots * fallbackLot : null);
+  const qty = Number.isSafeInteger(units) && units > 0 ? units : null;
+  const size = `${lots ?? "—"} lot${lots === 1 ? "" : "s"}, ${qty ?? "—"} units`;
+  const contract = `${ttPositive(t.strike) ? Math.round(t.strike) : "—"} ${sideWord(t.rr)}`;
+  const expiry = t.expiry || String(t.key || "").split("|")[2];
+  const exp = /^\d{4}-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])$/.test(expiry || "") ? dmy(expiry) : "—";
+  const ta = acctOf(t), basis = soldLine(t).words.split(" · ").pop();
+  const buy = ta ? t.fill_entry : t.entry, sell = ta ? t.fill_exit : t.exit;
+  const paid = qty && ttPositive(buy) ? qty * buy : null, amount = ta ? ta.net : t.pnl_rs;
+  const result = t.adjustment || !Number.isFinite(amount) ? null : amount;
+  const netRet = paid && Number.isFinite(result) ? 100 * result / paid : null;
+  const ruleRet = Number.isFinite(t.ret_pct) ? t.ret_pct :
+    ttPositive(t.entry) && Number.isFinite(t.pnl_pts) ? 100 * t.pnl_pts / t.entry : null;
+  const charge = Number.isFinite(t.fees_rs) && t.fees_rs >= 0 ? t.fees_rs : null;
+  const gross = paid && ttPositive(sell) ? (sell - buy) * qty : null;
+  const prices = `${fmt(ttPositive(buy) ? buy : null)} → ${fmt(ttPositive(sell) ? sell : null)}`;
+  const move = ta ? `${t.adjustment ? "Adjustment" : "Net " + ttPct(netRet)} · fees ${inr(charge)}` : `Signal · ${ttPct(ruleRet)} before fees`;
+  const why = SOLD_WHY[code(t.reason)] || plainWhy(t.reason) || "—";
+  const desc = plainWhy(t.reason), scenario = ttScenario(t.conviction), path = ttPath(t, range, qty, buy, sell);
+  const outcome = ttOutcome(t, ta, gross, charge);
+  const key = JSON.stringify([session, t.key, t.src, t.strike, t.rr, t.t_in ?? start, t.t_out ?? end]);
+  const id = `tt-breakdown-${i}`;
+  const buyDelay = Number.isFinite(t.fill_delay_s) ? ` · delay ${fmt(t.fill_delay_s)} s` : "";
+  const slip = Number.isFinite(t.fill_slip) ? ` · signal fill vs trigger ${sgn(t.fill_slip)} pts` : "";
+  const rule = `signal ${fmt(t.entry)} → ${fmt(t.exit)} · signal price ${sinr(t.pnl_rs)} · ${sgn(t.pnl_pts)} pts · ${ttPct(ruleRet)} · before charges`;
+  const details = `<div class="tt-breakdown" id="${id}" hidden>
+    <div><b>${ta ? "Paper account" : "Signal prices"}</b>${size} · ${inr(paid)} ${ta ? "paid" : "deployed"} · ${prices}<br>
+      ${ta ? `Gross ${sinr2(gross)} · fees ${inr2(charge)} · net ${sinr2(amount)}<br>${acctTag(ta)}<br>${ta.why ? prEsc(ta.why) + "<br>" : ""}` : ""}
+      Capital after ${inr(nil(t.capital_after) ? null : Math.floor(t.capital_after + 0.4999))}${ta && !t.adjustment ? "<br>Net % uses premium paid before fees." : ""}</div>
+    <div><b>Rule prices · ${prEsc(t.src ? bookFull(t.src) : "source unknown")}</b>${rule}
+      ${ttFillComparison(t, qty, ta)}</div>
+    <div><b>What triggered the sale · IST</b>Buy ${ttIST(t.trigger_t)}${buyDelay}${slip}<br>Sell ${ttIST(t.exit_trigger_t)} · sold ${end}<br>
+      Entry bid / ask ${fmt(t.entry_bid)} / ${fmt(t.entry_ask)}<br>Spot at entry ${fmt(t.spot_in)} · best for this side ${fmt(t.best_spot)}<br>
+      ${prEsc(desc || "Exit reason unavailable")}${desc !== t.reason && t.reason ? "<br>" + prEsc(t.reason) : ""}</div>
+    ${path.detail}
+    <div><b>Entry scenario</b>${scenario.label ? prEsc(scenario.label) + "<br>" : ""}${prEsc(scenario.note)} The exit can differ. This does not estimate the chance of a profitable sale.</div>
+  </div>`;
+  return `<tr class="t r-${code(t.reason).replace(/[^A-Z-]/g, "")} ${result > 0 ? "win" : result < 0 ? "loss" : ""} ${String(t.rr || "").toLowerCase().replace(/[^a-z]/g, "")}">
+    <td class="when"><span class="tt-times">${start} → ${end}</span><small>Held ${hold}</small></td>
+    <td class="bk">${prEsc(bookFull(t.src))}<small class="tt-outcome">${prEsc(outcome)}</small>${scenario.label ? `<small>${prEsc(scenario.label)}</small>` : ""}</td>
+    <td class="ct">${prEsc(contract)}<small>Expires ${exp}</small><small>${size}</small></td>
+    <td class="tt-prices">${prices}<small class="tt-return">${move}</small><small>${ta ? "Account" : "Signal"} · ${inr(paid)} ${ta ? "paid" : "deployed"}</small></td>
+    <td class="tt-path">${path.cell}</td>
+    ${ta ? `<td class="r rs ${tone(ta.net)}"${Number.isFinite(ta.net) ? ` title="${sinr2(ta.net)} · ${prEsc(basis)}"` : ` title="${prEsc(basis)}"`}>${sinr(ta.net)}${basis === "full-size prices" ? "" : `<small>${prEsc(basis)}</small>`}</td>` : `<td class="r rs ${tone(t.pnl_rs)}">${sinr(t.pnl_rs)}<small>before charges</small></td>`}
+    <td class="why">${prEsc(why.charAt(0).toUpperCase() + why.slice(1))}
+      <button type="button" class="tt-toggle" aria-controls="${id}" aria-expanded="false" data-trade="${prEsc(key)}"
+        aria-label="Details for ${prEsc(contract)} bought at ${start}">Details</button>${details}</td></tr>`;
+}
+
+// The feed can contain just the latest 25 sales. Only total a full, priced
+// account day, and reconcile in paise before showing the extra breakdown.
+function ttDay(rows, b) {
+  const a = b.acct;
+  if (!rows.length || a?.reconciled !== true || a.unknown || a.adj_n || a.legacy_n || a.incomplete ||
+      rows.length !== b.trades || rows.length !== a.trades || ![a.net_rs, a.day_rs, a.fees_rs].every(Number.isFinite)) return "";
+  let won = 0, lost = 0, fees = 0, wins = 0, losses = 0, estimated = 0;
+  const paise = x => Math.round(x * 100);
+  for (const t of rows) {
+    const ac = acctOf(t);
+    if (!ac || ac.adj || ac.unpriced || t.unpriced || ac.legs.includes("unknown") || !Number.isFinite(ac.net) ||
+        !Number.isFinite(t.fees_rs) || t.fees_rs < 0 || !Number.isSafeInteger(t.qty) || t.qty < 1 ||
+        !ttPositive(t.fill_entry) || !ttPositive(t.fill_exit) ||
+        Math.abs((t.fill_exit - t.fill_entry) * t.qty - t.fees_rs - ac.net) > .011) return "";
+    if (ac.net > 0) { won += paise(ac.net); wins++; }
+    if (ac.net < 0) { lost += paise(ac.net); losses++; }
+    fees += paise(t.fees_rs);
+    if (ac.est) estimated++;
+  }
+  if (wins !== a.wins || losses !== a.losses || won + lost !== paise(a.net_rs) ||
+      won + lost !== paise(a.day_rs) || fees !== paise(a.fees_rs)) return "";
+  const note = estimated ? `${estimated} of ${rows.length} trade${rows.length === 1 ? "" : "s"} used a best-price estimate` : "Full quantity priced from the order book";
+  return `<div class="tt-summary">
+    <span>Won after fees <b class="${tone(won)}">${sinr2(won / 100)}</b></span>
+    <span>Lost after fees <b class="${tone(lost)}">${sinr2(lost / 100)}</b></span>
+    <span>Fees already deducted <b>${inr2(fees / 100)}</b></span>
+    <span>Average net per trade <b>${sinr2((won + lost) / (100 * rows.length))}</b></span>
+    <small>${note}</small>
+  </div>`;
+}
+
 function renderTrades(s) {
   const b = s.book || {};
   // docs/184 (183 C-02): an account's summary counts wins and losses on its cash (net_rs) and checks the cash bridge;
@@ -2384,41 +2752,32 @@ function renderTrades(s) {
   const how = ba ? `${weak ? `${weak} leg${weak === 1 ? "" : "s"} at a best-price estimate. ` : ""}${ba.reconciled === true ? "Cash checked: opening cash and closes add up. " : ""}By the rules' prices, before charges: ${sinr(b.pnl_rs)}${un ? `, ${un} trade${un === 1 ? "" : "s"} not counted (no readable result)` : ""}.` : "";
   const ts = !b.trades ? "" : ba ? `<span class="tsum" title="${prEsc(how)}">${n} · ${ba.wins} won · ${ba.losses} lost · <span class="${tone(ba.day_rs)}"${Number.isFinite(ba.day_rs) ? ` title="${sinr2(ba.day_rs)}"` : ""}>${sinr(ba.day_rs)}</span> after charges${ba.adj_n ? ` · ${ba.adj_n} adjustment` : ""}${ba.unknown ? ` · ${ba.unknown} unknown` : ""}${ba.reconciled === true ? "" : ba.reconciled === false ? ` · <span title="${inr2(ba.residual_rs)}">cash off ${Math.abs(ba.residual_rs) < 1 ? "by under ₹1" : inr(ba.residual_rs)}</span>` : " · cash not checked"}${more}</span>`
     : `<span class="tsum">${n}${un ? ` · <span class="down" title="The result of a sold trade is missing or not a number: it is in the count of trades, not in the won or the money.">${un} not counted</span>` : ""} · ${b.wins} won · <span class="${tone(b.pnl_rs)}">${sinr(b.pnl_rs)}</span> · ${sgn(b.pnl_pts)} pts${more}</span>`;
-  const head = $("tt").tHead || $("tt").querySelector("thead");
-  if (head) head.hh = `<tr><th>Bought → sold</th><th>Book</th><th>Option</th><th class="r">Result</th><th>Why it sold</th></tr>`;
   if ($("tstats").dataset.h !== ts) { $("tstats").innerHTML = ts; $("tstats").dataset.h = ts; }
-  const html = (s.trades || []).length ? s.trades.map(t => {
-    const rawHold = nil(t.hold_s) ? hm(t.time_out) - hm(t.time_in) : t.hold_s;
-    const hold = Math.max(0, Number.isFinite(rawHold) ? rawHold : 0);
-    const qty = t.qty || t.lots * LOT, dep = t.entry * qty, ret = nil(t.ret_pct) ? t.pnl_pts / t.entry * 100 : t.ret_pct;
-    const cv = t.conviction || {};
-    const rc = cv.reach, p20 = rc?.p?.["20"];
-    const checked = Array.isArray(cv.chips_checked?.chips) && cv.chips_checked.chips.length===3 &&
-      cv.chips_checked.chips.every(c=>Array.isArray(c) && Number.isFinite(c[1])) ? prRace(cv) : null;
-    const guide = rc?.status==="first_passage_v3_guide";
-    const shown = (guide || ["first_passage_v3","first_passage_v3_shown"].includes(rc?.status)) &&
-      Number.isFinite(p20) && p20>=0 && p20<=100;
-    const targetClass = ["HIGHER-ODDS","LOWER-ODDS","HIGHER ODDS","LOWER ODDS"].includes(cv.tier);
-    const badge = checked?.checked ? `Target first · ${checked.t.toFixed(1)}% (adjusted)${guide?" · outside history":""}` :
-      shown ? `+20% ${guide?"guide":"reach"} · ${p20.toFixed(1)}%` : targetClass ? "+20% reach · unavailable" :
-      (cv.tier === "SUPER-RUNNER" ? "LEGACY HIGH SCORE" : cv.tier || "").replace("-", " ");
-    const help = checked?.checked ? "Entry target before stop, adjusted on recorded trades. The realised exit can differ."+(guide?" Outside the underlying model’s historical coverage.":"") :
-      guide && shown ? "Outside the model’s historical coverage. Rough estimate of reaching +20% before the stop within the model horizon. No calibrated win probability." :
-      shown ? "Entry model estimate of reaching +20% before the stop within its horizon. It does not estimate the chance of a profitable exit." :
-      targetClass ? "No verified target estimate available." : "Heuristic entry class. No win probability.";
-    const cvChip = badge ? `<span class="chip-cv ${cv.badge_class || ''}" title="${help}">${badge}</span>` : "";
-    // docs/184 (183 C-02): an account's row is coloured by, and leads with, its own money; the rule price sits under it
-    const ta = acctOf(t), rowRs = ta ? (ta.adj ? 0 : ta.net) : t.pnl_rs, paid = ta && Number.isFinite(t.fill_entry);
-    const so = soldLine(t), basis = so.words.split(" · ").pop(), why = SOLD_WHY[code(t.reason)] || plainWhy(t.reason) || "—";
-    const more = [`${t.lots} lots, ${qty} units`, paid ? `${inr(t.fill_entry * qty)} paid` : `${inr(dep)} deployed`,
-      ta ? `${fmt(t.fill_entry)} → ${fmt(t.fill_exit)}` : `${fmt(t.entry)} → ${fmt(t.exit)}`].join(" · ");
-    const rule = ta ? `${acctTag(ta)}<br>signal ${fmt(t.entry)} → ${fmt(t.exit)} · signal price ${sinr(t.pnl_rs)} · ${sgn(t.pnl_pts)} pts · ${sgn(ret, 1)}% · before charges` : `<span class="pts ${tone(t.pnl_pts)}">${sgn(t.pnl_pts)} pts</span> <span class="ret">· ${sgn(ret, 1)}%</span>`;
-    return `<tr class="t r-${code(t.reason).replace(/[^A-Z-]/g, "")} ${rowRs > 0 ? "win" : rowRs < 0 ? "loss" : ""} ${(t.rr || "").toLowerCase()}">
-      <td class="when">${(t.time_in || "").slice(0, 5)} → ${(t.time_out || "").slice(0, 5)}<small>${dur(hold)}</small></td><td class="bk" title="${prEsc(t.src || "")}">${prEsc(bookFull(t.src))}</td><td class="ct">${Math.round(t.strike)} ${sideWord(t.rr)}</td>
-      ${ta ? `<td class="r rs ${tone(ta.net)}"${Number.isFinite(ta.net) ? ` title="${sinr2(ta.net)} · ${prEsc(basis)}"` : ` title="${prEsc(basis)}"`}>${sinr(ta.net)}${basis === "full-size prices" ? "" : `<small>${prEsc(basis)}</small>`}</td>` : `<td class="r rs ${tone(t.pnl_rs)}">${sinr(t.pnl_rs)}<small>before charges</small></td>`}
-      <td class="why" title="${prEsc(t.reason)}"><details class="tt-more"><summary>${prEsc(why.charAt(0).toUpperCase() + why.slice(1))}</summary><small>${prEsc(plainWhy(t.reason))}<br>${more}<br>${rule}<br>Capital after ${inr(nil(t.capital_after) ? t.capital_after : Math.floor(t.capital_after + 0.4999))}${cvChip ? "<br>" + cvChip : ""}</small></details></td></tr>`; }).join("")
-    : `<tr><td colspan="5" class="empty">No trades yet today. Each trade appears here as soon as it is sold.</td></tr>`;
-  if (html !== tradesSig) { tradesSig = html; $("tt").querySelector("tbody").innerHTML = html; }
+  const rows = s.trades || [], session = [s.mode, (s.now || "").slice(0, 10), s.champion];
+  const lot = s.lot_size || (typeof LOT === "number" ? LOT : null);
+  const ranges = rows.map(t => {
+    try { return window.ApexLiveCard?.tradeRange?.(t) || null; }
+    catch { return null; } // A missing local observation must never hide the ledger.
+  });
+  // The stream repeats completed trades. Skip number formatting and DOM work
+  // until a field actually changes, including a correction to an older row.
+  const sig = JSON.stringify([session, lot, b.trades, ba, ranges, rows.map(({ conviction: c, ...row }) =>
+    [row, c?.tier, c?.chips, c?.chips_checked?.chips, c?.reach?.status, c?.reach?.p?.["20"], c?.reach?.minutes])]);
+  if (tradesSig === sig) return;
+  const table = $("tt"), head = table.tHead || table.querySelector("thead");
+  const net = rows.length && rows.every(t => t.true_fill === true);
+  if (table.dataset) table.dataset.net = String(Boolean(net));
+  if (head) head.hh = `<tr><th scope="col">Bought → sold · IST</th><th scope="col">Book &amp; outcome</th><th scope="col">Contract</th><th scope="col">Buy → sell</th><th scope="col">Observed premium</th><th scope="col" class="r">${net ? "Net result" : "Result"}</th><th scope="col">Exit &amp; details</th></tr>`;
+  const day = ttDay(rows, b);
+  if (day && table.createCaption) {
+    const caption = table.caption || table.createCaption();
+    caption.className = "tt-day";
+    caption.innerHTML = day;
+  } else if (table.caption?.className === "tt-day") table.deleteCaption();
+  const html = rows.length ? rows.map((t, i) => ttReceipt(t, ranges[i], session, i, lot)).join("")
+    : `<tr><td colspan="7" class="empty">${b.trades ? "Closed trades counted above. Details unavailable." : "No trades closed today. Each trade appears here as soon as it is sold."}</td></tr>`;
+  ttPaint(table.querySelector("tbody"), html);
+  tradesSig = sig;
 }
 
 function renderBookRows(s) {
@@ -2747,6 +3106,24 @@ window.ApexTrade = (() => {
   const mem = { fill: "", leg: "", stop: {}, target: {}, best: null, now: null, at: 0, held: false, soldAt: 0 };
   let cur = null, sent = "";
   const SOLD_MS = 60000;
+  // Display-only extrema for this exact purchase. Keep a brief high or low
+  // even between screen repaints. Never use a cached
+  // pre-entry last price or the account's estimated ask as a trade print.
+  function markPremium(px) {
+    if (!Number.isFinite(px) || px <= 0) return;
+    if (mem.high == null || px > mem.high) mem.high = px;
+    if (mem.low == null || px < mem.low) mem.low = px;
+  }
+  function observe(p, px, at) {
+    if (!mem.held || mem.current !== p || p.mark_stale || p.stale || p.unresolved ||
+        p.adjustment || !validPrice(px) || isStale() || S?.blackout?.on && !S.blackout.exits_ok) return false;
+    // A registry fetch can finish after the purchase and deliver earlier rows.
+    if (Number.isFinite(at) && S?.mode === "live" && Number.isFinite(p.t_in) &&
+        Number.isFinite(S.published_s) && at < live.sourceSeen - (S.published_s - p.t_in) * 1000) return false;
+    markPremium(px);
+    mem.best = Math.max(mem.best ?? 0, px);
+    return true;
+  }
   function waits(s) {
     const rows = Array.isArray(s?.voice?.books) ? s.voice.books : [];
     if (s?.conductor?.policy !== "pair") return [];
@@ -2784,9 +3161,44 @@ window.ApexTrade = (() => {
     const closed = s.phase === "CLOSED" || clock >= hms(s.fo_close || "15:45"), pre = s.phase === "PRE";
     if (p) {
       const fill = JSON.stringify([p.key, p.t_in ?? p.time_in, p.trigger_t, p.src, p.source_instance, p.exit_plan]);
-      if (mem.fill !== fill) Object.assign(mem, { fill, stop: {}, target: {}, best: null, now: null, at: 0 });
-      const old = frozen || p.mark_stale || bo.on && !bo.exits_ok, px = old ? mem.now ?? p.last : Number.isFinite(tick) ? tick : last[p.id] ?? p.last;
-      if ((!old || !mem.at) && Number.isFinite(px)) { mem.now = px; mem.at = Number.isFinite(tick) && !old ? nowMs : Math.min(seen, live.at - (live.feedAge ?? 0)); }
+      if (mem.fill !== fill) Object.assign(mem, { fill, stop: {}, target: {}, best: null, now: null, at: 0, high: null, low: null });
+      mem.current = p;
+      if (Number.isFinite(p.entry)) {
+        markPremium(p.entry);
+        if (Number.isFinite(p.peak_pts)) markPremium(p.entry + p.peak_pts);
+        if (Number.isFinite(p.worst_pts)) markPremium(p.entry + p.worst_pts);
+      }
+      markPremium(p.best_prem);
+      if (!frozen && !p.mark_stale && (!bo.on || bo.exits_ok) && !p.stale && !p.adjustment && !p.unresolved) {
+        markPremium(p.last);
+        markPremium(tick);
+      }
+      v.premiumHigh = mem.high;
+      v.premiumLow = mem.low;
+      v.rangeSampled = !Number.isFinite(p.worst_pts);
+      // A quote refresh must not give an old probability a new observation time.
+      v.instrument = p.key;
+      const wc = p.win_chance;
+      if (wc && typeof wc === "object") {
+        const {source, method, basis, reason, p: estimate, p_show, book_n, book_won, book_p, band, age, clipped} = wc;
+        v.chance = Object.freeze({source, method, basis, reason, p: estimate, p_show, book_n, book_won, book_p, age, clipped, days: wc.days, last: wc.last,
+          band: band && Object.freeze({n: band.n, won: band.won, days: band.days, low: band.low, high: band.high}),
+          at: Number.isFinite(seen) ? seen / 1000 : null});
+      }
+      const chips = p.conviction?.chips_checked;
+      if (Array.isArray(chips?.chips) && chips.chips.length === 3 && chips.chips.every(q => Array.isArray(q) && Number.isFinite(q[1]) && q[1] >= 0 && q[1] <= 100)) {
+        const [touch, target, stop] = chips.chips.map(q => q[1]);
+        if (touch >= target && target + stop <= 100) v.entryRace = Object.freeze({touch, target, stop, n: chips.n, ...(Number.isFinite(p.conviction?.reach?.minutes) ? {minutes: p.conviction.reach.minutes} : {}), guide: p.conviction?.reach?.status === 'first_passage_v3_guide'});
+      }
+      const old = frozen || p.mark_stale || bo.on && !bo.exits_ok;
+      const q = !old && heldQuote(p, nowMs), newer = q && q.at > seen;
+      const px = old ? mem.now ?? p.last : validPrice(tick) ? tick : newer ? q.px : p.last;
+      v.bid = twoSided(q) ? q.bid : null;
+      v.ask = twoSided(q) ? q.ask : null;
+      if ((!old || !mem.at) && validPrice(px)) {
+        mem.now = px;
+        mem.at = !old && validPrice(tick) ? nowMs : newer ? q.at : Math.min(seen, live.at - (live.feedAge ?? 0));
+      }
       const paid = acctOf(p, true) ? p.fill_entry : p.entry, qty = p.qty || p.lots * LOT, debit = acctOf(p, true) ? accountDebit(p, qty) : p.entry * qty;
       if (!old || mem.best == null) mem.best = Math.max(mem.best ?? -1e9, p.best_prem || 0, p.entry + (p.peak_pts || 0), Number.isFinite(px) ? px : -1e9);
       const lv = tradeLevels(p, px, spotNow(s), mem.best);
@@ -2816,7 +3228,7 @@ window.ApexTrade = (() => {
       // the trade's best, valued like its result: after both charges. What this page saw and what the engine sends; else nothing.
       const top = Math.max(mem.leg === `${t.key}|${t.t_in}` ? mem.best : 0, Number.isFinite(t.peak_pts) ? t.entry + t.peak_pts : 0);
       const top1 = !(top > 0) ? NaN : ac ? (top - t.fill_entry) * t.qty - t.fees_rs : (top - t.entry) * t.qty, bestRs = top1 > 0 ? top1 : null;
-      v.receipt = Object.freeze({ bestRs, backRs: bestRs > 0 && Number.isFinite(l.rs) ? Math.max(0, bestRs - l.rs) : null, text: l.text, src: t.src || null, name: bookFull(t.src), strike: t.strike, side: t.rr, rs: l.rs, pct: Number.isFinite(l.rs) && (ac ? t.fill_entry : t.entry) * t.qty > 0 ? 100 * l.rs / ((ac ? t.fill_entry : t.entry) * t.qty) : null, words: l.words, at: t.time_out, in: t.time_in,
+      v.receipt = Object.freeze({ key: t.key, t_in: t.t_in, t_out: t.t_out, rr: t.rr, bestRs, backRs: bestRs > 0 && Number.isFinite(l.rs) ? Math.max(0, bestRs - l.rs) : null, text: l.text, src: t.src || null, name: bookFull(t.src), strike: t.strike, side: t.rr, rs: l.rs, pct: Number.isFinite(l.rs) && (ac ? t.fill_entry : t.entry) * t.qty > 0 ? 100 * l.rs / ((ac ? t.fill_entry : t.entry) * t.qty) : null, words: l.words, at: t.time_out, in: t.time_in,
         detail: `${t.lots} lots · in ${t.time_in} at ${fmt(ac ? t.fill_entry : t.entry)} · out ${t.time_out} at ${fmt(ac ? t.fill_exit : t.exit)} · ${plainWhy(t.reason)}${ac ? ` · charges ${Number.isFinite(t.fees_rs) ? inr(t.fees_rs) : "—"} · ${ac.legs} · signal price ${sinr(t.pnl_rs)} before charges` : ""}` });
     }
     const pe = s.pos_pending;
@@ -2843,7 +3255,7 @@ window.ApexTrade = (() => {
   }
   // the age ticks on between publications: it is worked out when view() is called
   const view = () => { if (!cur) refresh(); return cur.at === null ? cur : Object.freeze({ ...cur, ageMs: Math.max(0, Date.now() - 1000 * cur.at) }); };
-  return Object.freeze({ view, refresh });
+  return Object.freeze({ view, refresh, observe });
 })();
 
 document.addEventListener("apex:trade", () => renderWaits(S));        // it draws ApexTrade.view() and nothing else
@@ -3036,7 +3448,7 @@ async function primeState() {
   try {
     const r = await fetch("/api/state", { cache: "no-store" }); if (!r.ok) return;
     const d = await r.json();
-    if (S || !d || !d.now) return;
+    if (S || !d || !d.now || waited(d)) return;
     noteAges(d); installState(d);
   } catch (e) { /* the socket will bring the state */ }
 }

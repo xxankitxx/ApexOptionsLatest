@@ -42,13 +42,14 @@ test('K3-13 a result of a few paise is ₹0, without a sign and without a colour
   const f=n=>new Function(app.match(/^const nil = .*$/m)[0]+'\n'+app.match(/^const inr = .*$/m)[0]+'\n'+app.match(/^const sinr = .*$/m)[0]+'\nreturn [inr(arguments[0]),sinr(arguments[0])];')(n);
   A.deepEqual(f(-.4),['₹0','₹0']);A.deepEqual(f(.4),['₹0','₹0']);A.deepEqual(f(-.6),['−₹1','−₹1']);A.deepEqual(f(12.2),['₹12','+₹12']);
 });
-test('K3-10 the top line takes the open result from the card, so the two never differ',()=>{A.match(app,/cv\?\.status === "held" && Number\.isFinite\(cv\.netRs\) \? cv\.netRs : pa \? own : rs/);});
+// 28 Dec: the header is painted before the card is refreshed, so it counts the open result itself from the same mark (the card's view could be a tick behind)
+test('K3-10 the top line counts the open result from the same mark as the card',()=>{A.match(app,/const b = \(S && S\.book\) \|\| \{\}, open = pa \? own : rs;/);});
 // ---- the card keeps it
 const w={performance:{now:()=>0}};for(const f of ['score-trail.js','live-card.js'])new Function('window',fs.readFileSync(path.join(__dirname,'..','apex','static',f),'utf8'))(w);
 const gg={};new Function('window',fs.readFileSync(path.join(__dirname,'live_card_25dec_states.js'),'utf8'))(gg);const {STATES,RIG}=gg,T0=1766554614.2;
 w.ApexBooks={name:c=>c,short:c=>c};
 test('K3-20 a minute after the sale, and on a page opened after it, the kept result still has its per cent',()=>{
   const box={o:{},getItem(k){return this.o[k]??null;},setItem(k,v){this.o[k]=v;}},k=w.ApexLiveCard.control({store:box,clock:()=>0,wall:()=>T0});k.step(...STATES.for);
-  const r={...STATES.last[1].receipt,pct:21.4},m=k.step(STATES.last[0],{...STATES.last[1],receipt:r}).m;A.equal(m.status,'sold');A.equal(m.money.a,'+21.4 %');
+  const r={...STATES.last[1].receipt,pct:21.4},m=k.step(STATES.last[0],{...STATES.last[1],receipt:r}).m;A.equal(m.status,'flat');A.equal(m.small[0].more,'25500 PUT · +21.4%');          // 28 Dec: the card is back at the market; the kept result and its per cent stand in LAST TRADE
 });
 console.log(bad?bad+' of '+n+' FAILED':'PASS '+n+' cases, the trade figures');process.exit(bad?1:0);

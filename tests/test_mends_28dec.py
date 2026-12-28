@@ -106,6 +106,19 @@ def test_the_hand_off_is_inside_the_engines_time_account_and_off_unless_asked():
     assert 'os.environ.get("APEX_SHADOW24", "1")' not in launcher
 
 
+def test_owner_requested_live_comparison_and_thread_boost(monkeypatch):
+    import run_apex
+    names = ("APEX_SHADOW24", "APEX_THREAD_BOOST")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    live = run_apex.child_env("live")
+    assert all(live[name] == "1" for name in names)
+    assert not any(name in run_apex.child_env("sim") for name in names)
+    for name in names:
+        monkeypatch.setenv(name, "0")
+    assert all(run_apex.child_env("live")[name] == "0" for name in names)
+
+
 def test_the_launcher_prints_the_python_that_runs_this_system():
     src = (ROOT / "run_apex.py").read_text(encoding="utf-8")
     body = src[src.index('"""', 3) + 3:]                       # the code, after the usage text at the top

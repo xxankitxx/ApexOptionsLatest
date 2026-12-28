@@ -22,7 +22,8 @@ function main(dir,live,suffix='',timers=null) {
       (at?' · '+short(at.trim()).slice(0,120):'');
   };
   const began=mono();
-  // What the last quarter of an hour cost, per stage, in milliseconds of this thread.
+  // Stages show elapsed times including waits. Only process.cpuUsage()
+  // measures processor time.
   const stageNames=['parse','files','calc','sample','row','snapshot'];
   let slowLogged=0,slowHeld=0,slowNext=0,slowEnd=0,served=0;
   const usage=()=>{try{return process.cpuUsage();}catch{return null;}};
@@ -31,8 +32,8 @@ function main(dir,live,suffix='',timers=null) {
   function summary(){
     const t=tally,secs=Math.max(1,(mono()-t.since)/1000);
     let cpu='';
-    try{if(t.cpu){const c=process.cpuUsage(t.cpu);cpu=' · whole process '+((c.user+c.system)/1000/secs).toFixed(0)+' ms';}}catch{}
-    if(t.n)note('work over '+Math.round(secs)+' s: '+t.n+' publications, '+t.rows+' rows · processor ms a second: '+
+    try{if(t.cpu){const c=process.cpuUsage(t.cpu);cpu=' · whole process CPU '+((c.user+c.system)/1000/secs).toFixed(0)+' ms';}}catch{}
+    if(t.n)note('work over '+Math.round(secs)+' s: '+t.n+' publications, '+t.rows+' rows · elapsed ms a second: '+
       stageNames.map((k,i)=>k+' '+(t.stage[i]/secs).toFixed(1)).join(', ')+', all '+(t.total/secs).toFixed(1)+cpu+
       ' · slowest publication '+t.worst.toFixed(0)+' ms'+heap());
     tally=freshTally();
@@ -119,6 +120,60 @@ function main(dir,live,suffix='',timers=null) {
   const win=global.window={evidenceObserver:true};
   for(const name of ['levels','stocks','flows','model','research','extremes'])
     require(path.join(__dirname,'static','insight-'+name+'.js'));
+  require(path.join(__dirname,'static','sr-history.js'));
+  // A paper-only experiment, once per observer (never once per browser tab).
+  // Its event journal is separate from the dashboard publication counts.
+  let srPaper=null, paperLog='', paperDirty=false, rankCheckpoint=null;
+  if(process.env?.APEX_SR_PAPER)try{
+    require(path.join(__dirname,'static','sr-paper.js'));
+    srPaper=win.ApexSRPaper.create(JSON.parse(process.env.APEX_SR_PAPER));
+  }catch(e){note('S/R experiment unavailable · '+where(e));}
+  function openPaper(day,previous,now){
+    if(!srPaper)return;
+    paperLog=path.join(dir,'sr-paper-'+day+'.jsonl');
+    paperDirty=false; rankCheckpoint=null;
+    try{
+      // A worker can stop between writing a trade and swapping current.json.
+      // Read just the last bounded account checkpoint, never historical prices.
+      let latest=previous?.srPaper;
+      if(fs.existsSync(paperLog)){
+        const size=fs.statSync(paperLog).size, bytes=Buffer.alloc(Math.min(65536,size));
+        const fd=fs.openSync(paperLog,'r');
+        try{if(fs.readSync(fd,bytes,0,bytes.length,size-bytes.length)!==bytes.length)throw Error('Short paper read');}
+        finally{fs.closeSync(fd);}
+        const record=JSON.parse(bytes.toString('utf8').trimEnd().split('\n').at(-1));
+        if(!record.account||record.account.day!==day||record.account.at>now+.25)throw Error('Invalid paper checkpoint');
+        if(!latest || record.account.at>latest.at)latest=record.account;
+        if(record.gatewayBuild===gatewayBuild && record.srHistory?.last<=record.account.at &&
+            (!previous?.srHistory||record.srHistory.last>previous.srHistory.last))
+          rankCheckpoint=record.srHistory;
+        if(latest.revision!==record.account.revision)throw Error('Paper journal disagreement');
+      }else if(latest?.revision>0)throw Error('Paper journal missing');
+      srPaper.reset(day,latest,latest===previous?.srPaper?previous?.at:latest?.at);
+    }catch(e){
+      srPaper.reset(day); srPaper.fail('Account recovery failed · figures withheld');
+      note('S/R recovery · '+where(e));
+    }
+  }
+  function paperStep(s,terminal){
+    if(!srPaper)return;
+    try{
+      srPaper.observe(s,recentSR.snapshot(),terminal);
+      const events=srPaper.events();
+      if(events.length){
+        const line=JSON.stringify({account:srPaper.snapshot(),events,gatewayBuild,srHistory:recentSR.snapshot()})+'\n';
+        if(Buffer.byteLength(line)>60000)throw Error('Oversized paper event');
+        fs.appendFileSync(paperLog,line);
+        srPaper.logged();
+        paperDirty=true;
+      }
+    }catch(e){
+      srPaper.logged();srPaper.fail('Paper data or event write failed · figures withheld');
+      paperDirty=true;
+      note('S/R experiment stopped · '+where(e));
+    }
+  }
+  const recentSR=win.ApexSRHistory.create();
   const calc=win.ApexEvidence.create(), history=win.ApexResearch.create(), extremes=win.ApexExtremes.create();
   const current=path.join(dir,'current.json'), tmp=path.join(dir,'snapshot-'+process.pid+'.tmp');
   function get(p){
@@ -251,7 +306,7 @@ function main(dir,live,suffix='',timers=null) {
       (a.peak==null||Array.isArray(a.peak.values)&&a.peak.values.length===6&&Number.isFinite(a.peak.netRs)&&a.peak.at<=at);
   }
   function startDay(day,now){
-    session=day;extremes.reset();stageSeen.clear();owed=false;lastAnalysis=null;record.reset();
+    session=day;extremes.reset();recentSR.reset();stageSeen.clear();owed=false;lastAnalysis=null;record.reset();
     // A regressive first delivery must not discard the recovered watermark.
     // Never restore an invalid, future, wrong-build or other-session snapshot.
     // docs/186 B4: another gateway build costs only the saved analysis, not the journal or health.
@@ -261,6 +316,7 @@ function main(dir,live,suffix='',timers=null) {
       typeof restore.tx==='string'&&restore.health&&Array.isArray(restore.journal?.entries);
     const found=!restore?'':valid?'':restore.day!==day?'from '+String(restore.day).slice(0,10):'not valid for this session';
     if(!valid)restore=null;
+    openPaper(day,restore,now);
     const h=restore?.health||{};
     previousSeq=count(h.sequence);skipped=count(h.skipped);starts=1+count(h.starts);
     failures=count(h.failures);ageRejected=count(h.ageRejected);gaps=count(h.gaps);
@@ -275,7 +331,7 @@ function main(dir,live,suffix='',timers=null) {
       }
       // Invalid reference counts can throw on every subsequent sample.
       // Keep the independently validated fill journal and sequence watermark.
-      if(!sameGateway){restore.analysis=null;restore.extremes=null;buildChanges++;}
+      if(!sameGateway){restore.analysis=null;restore.extremes=null;restore.srHistory=null;buildChanges++;}
       else if(!recoverable(restore.analysis,day,last)){
         restore.analysis=null;restoreFailures++;failures++;
       }
@@ -349,8 +405,13 @@ function main(dir,live,suffix='',timers=null) {
         calc.merge(s,restore.journal);
         if(restore.health.detailLogged)remember(calc.journal().stages);
         lastAnalysis=restore.analysis;
-      if(restore.extremes && restore.extremes.last<=restore.at && !extremes.restore(restore.extremes,s))restoreFailures++;
+        if(restore.extremes && restore.extremes.last<=restore.at && !extremes.restore(restore.extremes,s))restoreFailures++;
+        if(restore.srHistory && (!(restore.srHistory.last<=restore.at)||!recentSR.restore(restore.srHistory,s)))restoreFailures++;
         restore=null;
+      }
+      if(rankCheckpoint&&rankCheckpoint.last<=t){
+        if(!recentSR.restore(rankCheckpoint,s))restoreFailures++;
+        rankCheckpoint=null;
       }
       const tx=identity(s),lagValid=win.ApexEvidence.validLag(s);
       // This second is already written and nothing about a trade changed: the reading below
@@ -359,9 +420,11 @@ function main(dir,live,suffix='',timers=null) {
         writtenRevision===calc.stageRevision()&&calc.idle?.()===true;
       panelData(s,sec);
       const f=calc.next(s,'CE',null,seq,worker,repeat);
-    // Every accepted publication, including a peak between two journal seconds.
-    // No new reads, timers or writes. Persist with the next ordinary snapshot.
-    extremes.observe(s,f.current);
+      // Every accepted publication, including a change between journal seconds.
+      // Persist both summaries with the next ordinary snapshot.
+      extremes.observe(s,f.current);
+      try{recentSR.observe(s,f.current);}catch(e){recordFault(e);}
+      paperStep(s,terminal);
       // Memory only, and never a reason to lose the row or the snapshot.
       try{record.note(s,f,s.pos?win.apexPanelData:flatPanel,seq,now,calc.recovery?.());}catch(e){recordFault(e);}
       tm[3]=mono();
@@ -472,12 +535,12 @@ function main(dir,live,suffix='',timers=null) {
         else{capped=true;owed=false;record.written();}   // docs/186 B5: a full log is not retried
       }catch{closeLog();disk=null;failures++;detailFailures++;owed=owed||stageRows.length>0;}
       tm[5]=mono();
-      if(every>1 && detailLogged && !terminal && !s.pos && !stageRows.length && !pending && wrote && tx===lastTx &&
+      if(!paperDirty && every>1 && detailLogged && !terminal && !s.pos && !stageRows.length && !pending && wrote && tx===lastTx &&
           lagValid===lastLagValid && revision===writtenRevision && sec-snapAt<every){wrote=sec;return;}
       publishing=true;
       // The candidates already contain both ATM readings. Do not duplicate them.
       const pack={version:1,build,day,at:t,tx,journal,analysis,evidenceSchema,gatewayBuild,
-        extremes:extremes.snapshot(),held:s.pos?a:null,candidates:f.candidates?[...f.candidates]:[],
+        srPaper:srPaper?.snapshot(),extremes:extremes.snapshot(),srHistory:recentSR.snapshot(),held:s.pos?a:null,candidates:f.candidates?[...f.candidates]:[],
         health:{failures,detailFailures,snapshotFailures,skipped,gaps,ageRejected,reordered,seqResets,
           inputRejected,restoreFailures,buildChanges,detailLogged:detailLogged&&(disk??receiptBytes)!=null,
           lagValid,starts,capped,bytes:disk??receiptBytes,sequence:seq}};
@@ -498,13 +561,19 @@ function main(dir,live,suffix='',timers=null) {
       if(pack.chartInput && bytes.length>1500000){
         delete pack.chartInput;bytes=encode(pack,sec);
       }
+      // Keep the established dashboard available even if its optional
+      // additions would exceed the gateway's payload limit.
+      if(bytes.length>1500000 && pack.srPaper){delete pack.srPaper;bytes=encode(pack,sec);}
+      if(bytes.length>1500000 && pack.srHistory){delete pack.srHistory;bytes=encode(pack,sec);}
       if(bytes.length>1500000)throw Error('snapshot limit');
       cancelSwap();
       fs.writeFileSync(tmp,bytes);
       // Windows can deny a rename while the gateway briefly has the old
       // snapshot open. Retry only here, in the isolated observer, never on
       // the engine or gateway. Keep the original market timestamp.
+      const recorded=pack.srPaper?.revision;
       const commit=()=>{
+        if(recorded!=null&&recorded===srPaper?.snapshot()?.revision)paperDirty=false;
         wrote=snapAt=sec;lastTx=tx;lastLagValid=lagValid;
         if(!terminal || detailLogged || capped)writtenRevision=revision;
       };

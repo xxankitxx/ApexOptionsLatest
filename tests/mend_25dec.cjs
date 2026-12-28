@@ -33,7 +33,8 @@ test('K3-4, K2-13 its age is said from 6 seconds on: the bids are 3 to 5 s old o
 test('K3-19 all the bids are there but the money is not known: no "only 845 of 845"',()=>{const c=o=>ctl().step({...STATES.for[0],sale:o},RIG.trade()).m.money.c;A.equal(c({net:null,units:845,of:845,ageMs:900}),'If sold now: not known yet');A.equal(c({net:null,units:390,of:845,ageMs:900}),'Bids seen take only 390 of 845');});
 test('K3-7 a page closed during the trade and opened after the sale: the total is the last one seen, not the one at the sale',()=>{
   const c=ctl();c.step(...STATES.for,0);c.k.save();const f=STATES.for[0].at,clock=s=>new Date((s+19800)*1000).toISOString().slice(11,19),sold=(at)=>({...STATES.sold[1],receipt:{...STATES.sold[1].receipt,in:clock(T),at}});
-  A.equal(ctl(c.store).step(STATES.sold[0],sold(clock(f+700)),3).m.alt,'LAST SEEN '+clock(f).slice(0,5));A.equal(ctl(c.store).step(STATES.sold[0],sold(clock(f+4)),3).m.alt,'AT THE SALE');
+  // 28 Dec (docs/218 UI-02): after a sale the card is back at the market at once; the sale stands in the receipt line and the LAST TRADE box
+  for(const d of [700,4]){const m=ctl(c.store).step(STATES.sold[0],sold(clock(f+d)),3).m;A.deepEqual([m.status,m.alt],['flat','']);A.match(m.foot,/^SOLD \+₹20,810 /);}
 });
 test('K3-8 the distance to a level is the one between the two printed prices',()=>{const q=lv=>ctl().step({...STATES.for[0],levels:lv},RIG.trade()).m.small[1].text;
   A.equal(q({price:25410.4,above:{at:25449.6,away:39.2},below:{at:25400.4,away:10},ageMs:400}),'▲ 40 to 25,450 · ▼ 10 to 25,400');A.equal(q({price:25477.6,above:{at:25478.2,away:.6},below:null,ageMs:400}),'▲ at 25,478');});
@@ -76,7 +77,8 @@ test('K5-8 after the close the day stands big and the last trade under it; a min
   const t={...STATES.closed[1],src:'apex_edge',strike:25350,side:'CE',netRs:-2054,netPct:-1.7};
   let M=ctl().step(null,t).m.money;A.deepEqual([M.label,M.text,M.tone,M.a,M.b,M.c],['TODAY AFTER CHARGES','+₹18,631','for','','2 won · 2 lost','Last trade −₹2,054']);
   M=ctl().step(null,{...t,today:null}).m.money;A.deepEqual([M.label,M.text],['RESULT AFTER CHARGES','−₹2,054']);
-  M=ctl().step(...STATES.sold).m.money;A.deepEqual([M.label,M.text,M.c],['RESULT AFTER CHARGES','+₹20,810','Today +₹18,631 · 1 won · 0 lost']);
+  // 28 Dec (docs/218 UI-02): after a sale the card is back at the market at once; the sale stands in the receipt line and the LAST TRADE box
+  M=ctl().step(...STATES.sold).m.money;A.deepEqual([M.label,M.text,M.b,M.c],['TODAY AFTER CHARGES','+₹18,631','1 won · 0 lost','No money in a trade']);
 });
 test('K5-2 before the open the card shows no option, no total, no points and no OLD: it says that the market is not open yet',()=>{
   const pre={...RIG.flat({skipped:[],today:{rs:0,won:0,lost:0}}),state:'none',why:'the market is not open yet',buysOpen:false};
@@ -100,18 +102,18 @@ test('K5-2 after the open option, total and tiles wait together for the first to
 });
 test('K5-3 the pill near an exit says what happens there and at which price',()=>{
   const near=o=>ctl().step(STATES.for[0],RIG.trade(o)).m.nearText;
-  A.equal(near({near:'stop',paid:154.06,now:143.65,stop:138.65}),'⚠ NEAR STOP · SELLS AT 138.65');A.equal(ctl().step(...STATES.lock).m.nearText,'◆ PROFIT LOCKED · SELLS AT 167.76');
-  A.equal(near({near:'target',target:null,targetNifty:25312.55,niftyToTarget:12}),'◎ NEAR TARGET · SELLS AT NIFTY 25,312.6');A.equal(near({near:'target'}),'◎ NEAR TARGET · SELLS AT 163.20');A.equal(near({near:'target',now:3.02,stop:25610.5,target:25380}),'◎ NEAR TARGET · SELLS AT NIFTY 25,380');
-  A.equal(near({near:'stop',stop:128.6,stopEst:true,stopNifty:25495.75,stopKind:'nifty'}),'⚠ NEAR STOP · SELLS AT NIFTY 25,495.8');A.equal(near({near:'stop',stop:25610.5}),'⚠ NEAR STOP · SELLS AT NIFTY 25,610.5');
+  A.equal(near({near:'stop',paid:154.06,now:143.65,stop:138.65}),'⚠ NEAR STOP · TRIGGER 138.65');A.equal(ctl().step(...STATES.lock).m.nearText,'◆ NEAR FLOOR · TRIGGER 167.76');          // 28 Dec: the price there starts the sale; the fill is what the bids give
+  A.equal(near({near:'target',target:null,targetNifty:25312.55,niftyToTarget:12}),'◎ NEAR TARGET · TRIGGER NIFTY 25,312.6');A.equal(near({near:'target'}),'◎ NEAR TARGET · TRIGGER 163.20');A.equal(near({near:'target',now:3.02,stop:25610.5,target:25380}),'◎ NEAR TARGET · TRIGGER NIFTY 25,380');
+  A.equal(near({near:'stop',stop:128.6,stopEst:true,stopNifty:25495.75,stopKind:'nifty'}),'⚠ NEAR STOP · TRIGGER NIFTY 25,495.8');A.equal(near({near:'stop',stop:25610.5}),'⚠ NEAR STOP · TRIGGER NIFTY 25,610.5');
   A.equal(near({}),'');A.equal(near({near:'stop',stop:null}),'⚠ NEAR STOP');A.equal(ctl().step(...STATES.flat).m.nearText,'');A.equal(ctl().step(...STATES.against).m.near,'stop');A.equal(ctl().step(...STATES.lock).m.near,'lock');          // the frame's colour and the words said aloud go by the old names
-  A.match(ctl().step(...STATES.lock).m.say,/near the profit lock$/);
+  A.match(ctl().step(...STATES.lock).m.say,/near the floor trigger$/);
 });
 test('K5-9 the two boxes of the books carry the complete names, the same as the heading',()=>{
   const m=ctl().step(...STATES.flat).m;A.deepEqual(m.waits.map(x=>x.name),[w.ApexBooks.name('apex_edge'),w.ApexBooks.name('spot_orb45')]);A.equal(ctl().step(...STATES.index).m.name,m.waits[1].name);
   const keep=w.ApexBooks;w.ApexBooks=null;try{A.deepEqual(ctl().step(STATES.flat[0],RIG.flat({waits:[{src:'apex_edge',name:'Pullback after a strong Nifty move',short:'Pullback',side:'PE',points:25}]})).m.waits.map(x=>x.name),['Pullback after a strong Nifty move']);}finally{w.ApexBooks=keep;}
 });
 test('K5-18 the option with the best score is not called a candidate, and after the close none is offered',()=>{
-  A.equal(ctl().step(...STATES.flat).m.lots,'best score now');const c=ctl();c.step(RIG.view(RIG.FOR,{at:T+1015}),STATES.for[1],0);A.equal(c.step(...STATES.sold,2).m.small[0].label,'BEST SCORE NOW, NOT BOUGHT');
+  A.equal(ctl().step(...STATES.flat).m.lots,'best score now');const c=ctl();c.step(RIG.view(RIG.FOR,{at:T+1015}),STATES.for[1],0);A.equal(c.step(...STATES.sold,2).m.small[0].label,'LAST TRADE');
   const t={...STATES.closed[1],src:'apex_edge',strike:25500,side:'PE',netRs:20810};for(const v of [null,STATES.sold[0]]){const s=ctl().step(v,t).m.small[0];A.deepEqual([s.label,s.text,s.more,s.tone],['LAST TRADE','+₹20,810','25500 PUT','for']);}
   for(const q of Object.keys(STATES)){const m=ctl().step(...STATES[q]).m;A.notEqual(m.lots,'best candidate',q);A.doesNotMatch(m.small.map(x=>x.label).join(),/CANDIDATE/,q);}
 });
@@ -124,7 +126,7 @@ test('K5-6 a tile of one to three points is marked pale; four and more, and noug
 });
 test('K5-10 the label over the money of a held trade is RESULT NOW, ahead or behind; after the sale it is the result after charges',()=>{
   for(const rs1 of [8260,-112432,0,40,-40])A.equal(ctl().step(STATES.for[0],RIG.trade({netRs:rs1})).m.money.label,'RESULT NOW',rs1+'');
-  A.equal(ctl().step(...STATES.sold).m.money.label,'RESULT AFTER CHARGES');A.equal(ctl().step(...STATES.flat).m.money.label,'TODAY AFTER CHARGES');
+  A.equal(ctl().step(...STATES.sold).m.money.label,'TODAY AFTER CHARGES');A.equal(ctl().step(...STATES.flat).m.money.label,'TODAY AFTER CHARGES');
 });
 test('K2-15 after the last purchase time a box without words from the engine says that nothing is bought now, not a bare dash',()=>{
   const waits=[{src:'apex_edge',side:null,points:null,text:null,used:null},{src:'spot_orb45',side:null,points:null,text:null,used:true}],q=o=>ctl().step(STATES.flat[0],RIG.flat({waits,...o})).m.waits.map(x=>x.text);
@@ -144,7 +146,7 @@ test('beside the stop and the profit lock: what a sale there would leave after c
   const c=ctl();A.equal(c.step(v,t,0).m.rail.left,'STOP 135.50 · −₹11,530');
   A.equal(c.step({...v,cost:{...v.cost,sell:300}},{...t,now:143,netRs:net(143)},2).m.rail.left,'STOP 135.50 · −₹11,530');          // the charge of selling moved: the figure stands
   A.equal(c.step({...v,cost:{...v.cost,sell:237.8}},{...t,now:143,netRs:net(143),stop:140},3).m.rail.left,'STOP 140.00 · −₹8,030');          // the stop moved: counted anew. (140 − 149.90) × 780 − 76.20 − 233.30 = −8,031.50
-  const l=STATES.lock[1],r=ctl().step({...STATES.lock[0],cost:{rs:357,sell:281,even:150.32,est:false}},l).m.rail;A.deepEqual([r.left,r.marks.map(q=>q.text)],['',['PAID 149.90','PROFIT LOCK 167.76 · +₹13,580']]);
+  const l=STATES.lock[1],r=ctl().step({...STATES.lock[0],cost:{rs:357,sell:281,even:150.32,est:false}},l).m.rail;A.deepEqual([r.left,r.marks.map(q=>q.text)],['',['PAID 149.90','FLOOR TRIGGER 167.76 · +₹13,580']]);
   A.equal(ctl().step({...STATES.index[0],cost:v.cost},STATES.index[1]).m.rail.left,'STOP about 128.60 · NIFTY 25,495.8');A.equal(ctl().step(v,RIG.trade({stop:25610.5,target:25380})).m.rail.left,'STOP NIFTY 25,610.5');
   A.equal(ctl().step(...STATES.for).m.rail.left,'STOP 122.40');A.equal(ctl().step({...v,strike:25400},t).m.rail.left,'STOP 135.50');A.equal(L.rail(t).left,'STOP 135.50');          // charges not known, or another option's: no figure
   for(const q of [ctl().step(v,t).m.rail,r,ctl().step(v,{...t,now:136.2,netRs:net(136.2),near:'stop'}).m.rail]){const xs=L.spread(q.marks,q.left,q.right,1196,8.6),wide=x=>x.length*8.6+14;          // the bar at 1280
@@ -154,7 +156,7 @@ test('a tile without an answer prints a dash and no word; how many answered stan
   for(const q of Object.keys(STATES)){const m=ctl().step(...STATES[q]).m,bare=m.tiles.filter(x=>x.text==='–');A.ok(bare.every(x=>x.sub!=='waiting'),q);if(bare.some(x=>!x.sub)&&!['closed','shut'].includes(q))A.ok(/ of \d answered$/.test(m.count)||m.alt==='WAITING'||m.alt==='NOT KEPT',q+' '+m.count+' '+m.alt);}
   const m=ctl().step(...STATES.reload).m;A.deepEqual([m.tiles[0].text,m.tiles[0].sub,m.count],['–','','8 of 9 answered']);A.equal(ctl().step(...STATES.missing).m.tiles[1].sub,'waiting · 42 s');          // a last answer that does not count keeps its word
   const shut=ctl().step(null,{...STATES.closed[1],src:'apex_edge',strike:25350,side:'CE',netRs:-2054}).m;A.equal(shut.alt,'NOT KEPT');A.ok(shut.tiles.every(q=>q.text==='–'&&q.sub===''));          // after the close with no total kept: nine dashes, not nine times "no answer"
-  const c=ctl();c.step(RIG.view(RIG.FOR.map((x,i)=>i===6?null:x),{at:T+1015}),STATES.for[1],0);A.deepEqual(c.step(...STATES.sold,2).m.tiles.map(q=>q.sub).filter(Boolean),['no answer']);          // a total kept: the one silent reading says so
+  const c=ctl();c.step(RIG.view(RIG.FOR.map((x,i)=>i===6?null:x),{at:T+1015}),STATES.for[1],0);A.deepEqual(c.step(...STATES.sold,2).m.tiles.map(q=>q.sub).filter(Boolean),['after the buy','after the buy','after the buy']);          // 28 Dec: after a sale the tiles are the market's again, and three of them speak only for a held trade
 });
 test('K5-13 in a window of 700 to 1100 px the total and the money stand side by side and the line of the total below them',()=>{
   const css=fs.readFileSync(path.join(S,'live-card.css'),'utf8'),m=css.match(/^@media \(min-width:700px\) and \(max-width:1100px\) \{(.*)\}\s*$/m);A.ok(m,'no rule for 700 to 1100 px');

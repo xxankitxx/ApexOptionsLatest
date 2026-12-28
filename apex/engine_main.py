@@ -4144,7 +4144,8 @@ class Engine:
                                               "fill_in_age",
                                               # doc 195: the best points of the rule's price, so the page can say after a
                                               # reload how much of its best a sold trade gave back. Display only.
-                                              "peak_pts")}
+                                              # Existing ClosedTrade samples for the paper ledger. No tick work.
+                                              "peak_pts", "worst_pts", "peak_t")}
                        for t in (champ.trades[-25:] if champ else [])][::-1],
             "events": list(self.events)[:60],
         }
@@ -4252,6 +4253,10 @@ class Engine:
                 try:
                     comparison.after_step(self, ok, t0)
                 except Exception as exc:
+                    try:
+                        comparison.fail(2)             # tell the worker, so its page stops saying "Tracking"
+                    except Exception:
+                        pass
                     comparison = None
                     log(f"SHADOW 24 handoff disabled: {type(exc).__name__}")
             self.loop_ms = (time.perf_counter() - t0) * 1000

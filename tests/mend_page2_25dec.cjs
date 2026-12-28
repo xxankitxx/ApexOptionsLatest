@@ -88,12 +88,14 @@ test('panels 10 246 RECORDER STOPPED, FROZEN and FEED SLOW MODE reach the header
 });
 test('panels 10 246, K6-11 the 1 s timer turns the light red for these reasons and whenever the page says the data stands still',()=>{
   const dot={className:''},lat={textContent:''};let stale=false,S={feed:'LIVE'};const ages=[],rh={bad:''};let tick=null;
-  new Function('$','ages','S','renderHealth','isStale','fmt','setInterval',cut('setInterval(() => {\n  const el = $("lat"), dot = $("dot");','// D-103: data health'))
-    (id=>id==='dot'?dot:lat,ages,S,rh,()=>stale,fmt,f=>{tick=f;});
+  let quotePaints=0;
+  new Function('$','ages','S','renderHealth','isStale','fmt','setInterval','paintQuoteStrip',cut('setInterval(() => {\n  const el = $("lat"), dot = $("dot");','// D-103: data health'))
+    (id=>id==='dot'?dot:lat,ages,S,rh,()=>stale,fmt,f=>{tick=f;},()=>{quotePaints++;});
   ages.push(40,60,50);tick();A.equal(dot.className,'live');
   ages.push(40,60,50);rh.bad='Recorder stopped';tick();A.equal(dot.className,'bad');
   tick();A.equal(dot.className,'bad');rh.bad='';tick();A.equal(dot.className,'warn');      // no prices this second
   ages.push(40);stale=true;tick();A.equal(dot.className,'bad');A.equal(ages.length,0);
+  A.equal(quotePaints,5);
 });
 
 // ---- the word beside the light (K2-5, K6-12, K2-10, panels 10 and 246)
@@ -145,12 +147,13 @@ test('row 40 the forecaster\'s own orders are not printed; a lean is; the small 
 });
 
 // ---- a page that cannot keep up, a tab left open, a page opened while the engine is away (K6-7, K6-6, K2-1, K2-6)
-test('K6-7 a copy that waited over 1.5 s longer than the quickest is thrown away unread; nothing is thrown away for longer than 5 s',()=>{
+test('K6-7 a persistent queue is never accepted as a clock adjustment, even after five seconds',()=>{
   const clock={ms:1e12};class D extends Date{static now(){return clock.ms;}}
-  const live={},waited=new Function('live','Date','performance',cut('function waited(d) {','function connectState() {')+';return waited;')(live,D,{now:()=>clock.ms});
+  const live={},waited=new Function('live','Date','performance',cut('function localGateway() {','function connectState() {')+';return waited;')(live,D,{now:()=>clock.ms});
   const frame=late=>({gateway_time_s:clock.ms/1000-late});
   A.equal(waited(frame(.2)),false);A.equal(waited(frame(1.6)),false);A.equal(waited(frame(3.2)),true);A.equal(waited({hb:1}),false);A.equal(waited(frame(.3)),false);
-  A.equal(waited(frame(3.2)),true);clock.ms+=4900;A.equal(waited(frame(3.2)),true);clock.ms+=200;A.equal(waited(frame(3.2)),false);A.equal(waited(frame(3.4)),false);
+  A.equal(waited(frame(3.2)),true);clock.ms+=4900;A.equal(waited(frame(3.2)),true);clock.ms+=200;A.equal(waited(frame(3.2)),true);A.equal(waited(frame(3.4)),true);
+  clock.ms+=40000;A.equal(waited(frame(39.9)),true);A.equal(waited(frame(.4)),false);
 });
 test('K6-6 after a connection a tab left open from an older version loads the page again; the same version, the test server and an unstamped page do not',()=>{
   const then=v=>({then(f){const r=f(v);return r&&typeof r.then==='function'?r:then(r);},catch(){return this;}});
@@ -177,7 +180,17 @@ test('K2-1 a page opened while the engine is away takes the last publication of 
   p=mk();p.c.installState(pub(1000,1000+13*3600));A.equal(p.drawn(),0);A.equal(p.c.seen(),null);                            // yesterday's: never
   p=mk();p.c.installState(pub(1000,999));A.equal(p.drawn(),0);                                                             // a clock that ran back: never
 });
-test('K2-6 after every connection of the price stream the list of options is read again',()=>{A.match(app,/ws\.onopen = \(\) => \{ tries\.ticks = 0; REGV = -2; \};/);});
+test('K2-6 after every connection of the price stream the list of options is read again',()=>{
+  let ws,loads=0,retried='';
+  const api=new Function('WebSocket','location','loadInstruments','retry',
+    'let REGV=7,loading=false,tickDown=false;const tries={ticks:3},tickQ=[{v:7}];'+cut('function tickSampleAt(', 'function onTick(')+
+    'return {connectTicks,info:()=>[REGV,tries.ticks,tickQ.length,tickDown]};')
+    (class {constructor(){ws=this;}},{host:'local.invalid'},()=>{loads++;return {finally(){}};},name=>{retried=name;});
+  api.connectTicks();ws.onopen();A.deepEqual(api.info(),[-2,0,0,false]);
+  ws.onmessage({data:JSON.stringify({v:7,r:[[1,230]]})});A.equal(loads,1);A.deepEqual(api.info(),[-2,0,1,false]);
+  ws.onclose();A.equal(retried,'ticks');A.deepEqual(api.info(),[-2,0,1,true]);
+  api.connectTicks();ws.onopen();A.deepEqual(api.info(),[-2,0,0,true]);
+});
 
 // ---- the trade's own figures (K6-15, K2-9), with the functions of tests/trade_view_25dec.cjs
 const src=fs.readFileSync(path.join(__dirname,'trade_view_25dec.cjs'),'utf8'),cutAt="test('Pullback: stop 10 %";A.ok(src.indexOf(cutAt)>0);

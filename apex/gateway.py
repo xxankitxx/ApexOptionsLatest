@@ -287,6 +287,9 @@ async def ws_ticks(ws: WebSocket):
 
 
 async def _ticks_pump(ws: WebSocket):
+    # Optional clock for the dashboard. Quote ages below are measured at
+    # sampling, before encoding, socket queues and the browser's event loop.
+    clocked = getattr(ws, "query_params", {}).get("clock") == "1"
     sent = np.zeros(config.MAX_ROWS, dtype=np.uint64)
     last_g = -1
     last_hdr = 0.0
@@ -306,6 +309,7 @@ async def _ticks_pump(ws: WebSocket):
                 if ch.size:
                     sent[ch] = seq[ch]
                     now = T.now_ns()
+                    sampled_s = time.time_ns() / 1e9 if clocked else None
                     age = (now - r["recv_ns"]) / 1e6
                     # Convert the already verified private columns once. Keep
                     # Python rounding, row order and the per-client sent sequence.
@@ -314,7 +318,10 @@ async def _ticks_pump(ws: WebSocket):
                                ch.tolist(), r["ltp"].tolist(), r["bid"].tolist(), r["ask"].tolist(),
                                r["bqty"].tolist(), r["aqty"].tolist(), r["ttq"].tolist(),
                                r["oi"].tolist(), age.tolist(), strict=True)]
-                    await ws.send_text(json.dumps({"r": out, "v": int(T.c("reg_version"))}, separators=(",", ":")))
+                    packet = {"r": out, "v": int(T.c("reg_version"))}
+                    if clocked:
+                        packet["gateway_time_s"] = sampled_s
+                    await ws.send_text(json.dumps(packet, separators=(",", ":")))
         t = time.monotonic()
         if t - last_hdr >= 1.0:
             last_hdr = t

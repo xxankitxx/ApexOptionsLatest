@@ -50,4 +50,10 @@ def test_private_gateway_batch_keeps_sequence_fields_rounding_and_no_bad_quote()
     expected = [[i, *(display(raw[k][i]) for k in fields), round(i * 2010101 / 1e6, 1)]
                 for i in range(2, 12, 2)]
     assert json.dumps(out, allow_nan=False) == json.dumps([{"r": expected, "v": 2}])
+    stamped = Frames()
+    stamped.query_params = {"clock": "1"}
+    with closing(app._ticks_pump(stamped)) as step:
+        step.send(None)
+        step.send(None)
+    assert stamped == [{"r": expected, "v": 2, "gateway_time_s": 1000.0}]
 

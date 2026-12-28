@@ -112,6 +112,57 @@ def test_restart_waits_five_seconds_after_a_long_run_and_thirty_when_the_worker_
     assert r._retry_wait(59.) == 30.0 and r._retry_wait(0.) == 30.0
 
 
+def test_observer_counts_pipe_time_towards_poll_interval_without_catchup_burst():
+    clock = SimpleNamespace(now=0.)
+    timer = SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.now)
+    r = definitions("evidence_recorder.py", {"Recorder"}, time=timer).Recorder(Mock())
+    r.readings = False
+    pauses, reads = [], []
+    proc = Mock()
+    proc.poll.return_value = None
+    backup = SimpleNamespace(helper=None, next_check=float("inf"), pending=None)
+
+    def wait(delay):
+        pauses.append(round(delay, 6))
+        clock.now += delay
+        return len(reads) == 4
+
+    def read():
+        reads.append(round(clock.now, 6))
+        # The final publication is unchanged. It must not be sent twice.
+        return [(2, b"a"), (4, b"b"), (6, b"c"), (6, None)][len(reads) - 1]
+
+    def flush():
+        clock.now += [.60, .04, .0][r.sent]
+
+    r.done.wait = wait
+    proc.stdin.flush.side_effect = flush
+    r._poll_while_running(proc, SimpleNamespace(read=read), backup)
+    assert reads == [.2, .8, 1., 1.2]
+    assert pauses == [.2, 0., .16, .2, .2]
+    assert [c.args[0] for c in proc.stdin.write.call_args_list] == [b"2\ta\n", b"4\tb\n", b"6\tc\n"]
+    assert r.sent == 3 and r._pending is None
+
+
+def test_observer_stop_during_slow_poll_prevents_another_read():
+    clock = SimpleNamespace(now=0.)
+    timer = SimpleNamespace(monotonic=lambda: clock.now)
+    r = definitions("evidence_recorder.py", {"Recorder"}, time=timer).Recorder(Mock())
+    proc = Mock()
+    proc.poll.return_value = None
+
+    def blocked(*args):
+        clock.now += 2.
+        r.done.set()
+
+    r._poll = Mock(side_effect=blocked)
+    r.done.wait = Mock(side_effect=lambda delay: r.done.is_set())
+    r._poll_while_running(proc, None, None)
+    r._poll.assert_called_once_with(proc, None, None)
+    proc.poll.assert_called_once_with()
+    assert [c.args[0] for c in r.done.wait.call_args_list] == [.2, 0.]
+
+
 def test_run_logs_an_observer_that_ended_by_itself_with_its_exit_code(monkeypatch, tmp_path):
     from apex import evidence_recorder as er
     lines, waits = [], []

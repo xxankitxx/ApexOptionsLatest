@@ -83,7 +83,71 @@
   let srLocal=window.ApexExtremes?.create(), srSaved=window.ApexExtremes?.create();
   let srScope='',srRef=null,srShown='',srData=null;
   const srPrice=n=>Number.isFinite(n)?n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+  // Keep a complete five-change sequence per source. The observer survives a
+  // closed tab. Never graft points from the other chart history into its rows.
+  const srTab=window.ApexSRHistory?.create(), srObserver=window.ApexSRHistory?.create();
+  const srShelf='apex.sr.ranked.v3';
+  let recentScope='', recentRef=null, recentWritten=0, recentStored=null;
+  function saveRecentSR(force=false){
+    const snap=srTab?.snapshot();
+    if(!snap || snap===recentStored || !force && snap.last-recentWritten<5)return;
+    recentWritten=snap.last;
+    try {sessionStorage.setItem(srShelf,JSON.stringify(snap));recentStored=snap;} catch { /* private tab */ }
+  }
+  function recentLevels(s,a){
+    if(!srTab || !window.ApexSRView || !Number.isFinite(s?.published_s) || typeof s.now!=='string')return;
+    const t=s.published_s, k=[s.mode,s.now.slice(0,10),s.w0].join('/');
+    if(k!==recentScope){
+      recentScope=k;recentRef=recentStored=null;recentWritten=0;
+      srTab.reset();srObserver.reset();
+      try{
+        const raw=sessionStorage.getItem(srShelf);
+        if(raw&&raw.length<16000)srTab.restore(JSON.parse(raw),s);
+      }catch{ /* wait for a new reading */ }
+    }
+    if(a)srTab.observe(s,a);
+    const x=window.SessionPanel?.dayHistory?.(s);
+    if(x && x!==recentRef){
+      // An observer that restarted without its ranks is still the newer source: start again from it.
+      if(!srObserver.restore(x,s) && x.last>(srObserver.snapshot()?.last??0)){srObserver.reset();srObserver.restore(x,s);}
+      recentRef=x;
+    }
+    const saved=srObserver.snapshot(), here=srTab.snapshot();
+    const wall=clockNow(), now=Number.isFinite(wall)?Math.max(wall,t):t;
+    const h=s.now.slice(11,19), cashDone=h>='15:30:00', extended=window.ApexSRHistory.extended(s);
+    const ended=s.phase==='CLOSED'||s.feed==='DONE'||cashDone&&!extended;
+    const local=here?.last<=t?here:null;
+    // Compare observation clocks, not the arrival order of polling responses.
+    const useObserver=saved?.last<=t && (!local || saved.last>local.last);
+    const pick=useObserver?saved:local, last=pick?.last;
+    // The last confirmed publication and the first occurrence of a value
+    // have different clocks. An unrelated tick must not refresh either.
+    const heldBack=paused||s.blackout?.on||s.conductor?.inputs?.paused||
+      s.mode==='live'&&(s.feed!=='LIVE'||s.phase!=='CTS'&&!extended);
+    const kind=ended?'closed':h<'09:15:00'?'waiting':heldBack?'paused':!pick?'waiting':now-last>5?'old':'live';
+    const reason=ended?'Session closed · showing the last confirmed readings':h<'09:15:00'?'Starts after 09:15 IST':
+      heldBack?'Waiting for fresh market data':!pick?'Waiting for a verified S/R reading':
+      kind==='old'?'No new S/R reading in five seconds':cashDone?'Cash closed · derivatives only':'';
+    // A newly opened tab may have only one score. Preserve the full session
+    // observer's ranks, as for the two daily extremes, even if the tab leads it.
+    const ranked=saved?.last<=t?saved:local;
+    const archive=!!ranked&&ranked===saved;
+    window.ApexSRView.render({rows:pick?.rows||[],support:ranked?.support,resistance:ranked?.resistance,
+      quality:pick?.quality,last,now,state:kind,reason,frozen:h>='15:00:00',
+      rankSource:archive?(t-ranked.last>5?'Observer · last update '+new Date((ranked.last+19800)*1000).toISOString().slice(11,19):'Observer'):ranked?'This tab only':'',
+      partial:archive&&window.SessionPanel?.dayInterrupted?.(s),
+      source:useObserver?'Observer':local?'This tab':''});
+    if(a && !useObserver)saveRecentSR();
+  }
   function dayLevels(s,a){
+    try{
+      if(window.ApexSRPaperView && s?.mode==='live' && Number.isFinite(s.published_s)){
+        const wall=clockNow();
+        window.ApexSRPaperView.render(window.SessionPanel?.dayPaper?.(s),
+          Number.isFinite(wall)?Math.max(wall,s.published_s):s.published_s,s.phase==='CLOSED'||s.feed==='DONE');
+      }
+    }catch{ /* the ranking and live account remain independent */ }
+    try{recentLevels(s,a);}catch{ /* an optional display cannot suppress the daily records */ }
     const target=el('srDay');
     if(!target || !srLocal || typeof s?.now!=='string')return;
     const key=[s.mode,s.now.slice(0,10),s.w0].join('/');
@@ -111,18 +175,19 @@
       paused?'Monitoring paused · records retained':
       r&&t-r.last>5?'No new measured S/R score in over 5 seconds · showing earlier records':'';
     const mark=[stage,issue,!!use,r?.first,r?.high.at,r?.low.at,r?.high.value,r?.low.value,
+      r?.high.spot,r?.high.fut,r?.low.spot,r?.low.fut,
       Math.floor(r?.last||0)].join('/');
     if(srShown===mark)return;
     srShown=mark;
     const at=t=>new Date(Math.floor(t*1000)+19800000).toISOString().slice(11,19);
     const span=r?(use?'Observer':'This tab only')+' · '+at(r.first)+' – '+at(r.last):'09:15 – 15:00 IST';
     const cell=(label,n)=>`<span><small>${label}</small><strong>${n}</strong></span>`;
-    const row=(name,p)=>`<div class="sr-event">${cell(name,tag(p.value))}${cell('Time · IST',esc(p.clock))}${cell('Nifty spot',srPrice(p.spot))}${cell('Futures',srPrice(p.fut))}</div>`;
+    const row=(name,p)=>`<div class="sr-event">${cell(name+' · '+(p.quality*100).toFixed(1)+'% covered',tag(p.value,(p.value>0?'+':'')+p.value.toFixed(2)))}${cell('Time · IST',esc(p.clock))}${cell('Nifty spot',srPrice(p.spot))}${cell('Futures',srPrice(p.fut))}</div>`;
     set(target,`<div class="sr-head"><strong>Support &amp; resistance · daily high and low</strong><span>${stage} · ${span}</span></div>`+
-      (issue?'<div class="sr-key"><strong class="ins-need">'+esc(issue)+'</strong></div>':'')+
       (r?`<div class="sr-events">${row('Highest',r.high)}${row('Lowest',r.low)}</div>`+
         '<div class="sr-key">Nifty direction · + bullish, − bearish · first occurrence · after 09:15 and before 15:00 IST</div>':
-        `<div class="sr-key">${h>='15:00:00'?'No eligible readings recorded':'Waiting for the first tested level'} · only observed scores count</div>`));
+        `<div class="sr-key">${h>='15:00:00'?'No eligible readings recorded':'Waiting for the first tested level'} · only observed scores count</div>`)+
+      (issue?'<div class="sr-key"><strong class="ins-need">'+esc(issue)+'</strong></div>':''));
   }
   function signalSummary(a){
     const target=el('insSignal');
@@ -250,11 +315,104 @@
   const NINE=[['evidence','Market evidence','Price levels, stocks and orders'],['forecast','Option forecast','What this option is likely to do next'],
     ['conditions','Market push','Nifty, banks and big stocks'],['sidenow','Day direction','The day so far'],
     ['books','Other books','What the other books took'],['sidewatch','Option chart','The two option charts'],
-    ['premium','Option holding up','Whether an option is dearer than it should be'],['desks','Past patterns','How trades like this one went'],
-    ['lab','Next 2 minutes','Where Nifty leans for two minutes']];
+    ['premium','Option holding up','Which side has active near-the-money premiums holding above decay'],
+    ['desks','Past patterns','How often similar past trades lost compared with usual'],
+    ['lab','Next 2 minutes','Near-term Nifty direction relative to forecast uncertainty']];
   const NOT_FLAT=new Set(['conditions','books','desks']), OLD_S=60, LINE_S=5, LIGHT_S=10, MOVED_S=10;
   const memory=new Map(); let pick=null, told='', fault=false, shownAt=null, awaySince=null, nearMap=null;
   const one=n=>Number.isFinite(n)?Math.round(n*10)/10+0:null, words={take:'for',cheaper:'split',away:'against'};
+  // Explain the reader's decision at the time it was counted, not whichever
+  // side file arrived afterwards. Hints never create an answer or alter points.
+  function tileHint(s,id,x,a,six) {
+    const data=window.apexPanelData;
+    // Use the same reading and population as CALL_READ. These sentences are
+    // attached to the sampled value, never recomputed from a newer side file.
+    const sentence=t=>[null,t], side=a.side==='CE'?'CALL':'PUT';
+    if(id==='evidence'){
+      const v=six||a;
+      if(!Number.isFinite(v.coverage))return null;
+      if(x==null)return v.coverage<thin?sentence('Only '+one(v.coverage)+'% of the market checks are covered. The score needs '+thin+'%.'):null;
+      if(!Number.isFinite(v.net))return null;
+      const labels={anchor:'AVWAP',stocks:'Nifty stocks',flow:'order flow',position:'open interest',structure:'support and resistance',sellers:'seller pressure'};
+      let lead=null;
+      for(const r of v.rows||[]) if(r?.quality>0 && Number.isFinite(r.points) && Math.abs(r.points)>Math.abs(lead?.points||0))lead=r;
+      const driver=lead && labels[lead.id] && one(lead.points)!==0?', led by '+labels[lead.id]+' ('+sig(lead.points)+')':'';
+      return sentence('The six market checks net '+sig(v.net)+' points on '+one(v.coverage)+'% coverage'+driver+'.');
+    }
+    if(id==='forecast'){
+      if(x==null)return sentence('There is no current premium forecast for this strike and expiry.');
+      const f=s.forecast;
+      const match=(list,tags)=>Array.isArray(list)?list.find(r=>r?.side===a.side && r.strike===a.strike && tags.includes(r.tag)):null;
+      const r=match(f?.rows,['held','exe'])||match(f?.near,['near']);
+      if(!Number.isFinite(r?.up) || !Number.isFinite(r?.down) || r.up<0 || r.down<0 || r.up+r.down>1.0001)return null;
+      const bar=Number.isFinite(f.barrier_pct)&&f.barrier_pct>0 ? f.barrier_pct+'% ':'';
+      const span=Number.isFinite(f.horizon_s)&&f.horizon_s>0 ? ' over '+(f.horizon_s%60===0?f.horizon_s/60+' min':f.horizon_s+' s'):'';
+      return sentence('For the '+a.strike+' '+side+span+', the model gives '+one(r.up*100)+'% for the '+bar+'gain first and '+one(r.down*100)+'% for the '+bar+'loss first.');
+    }
+    if(id==='conditions'){
+      const list=s.voice?.hold?.cond?.readings;
+      if(x==null || !Array.isArray(list) || !list.length)return sentence('The market checks for this trade have no current reading.');
+      const yes=list.filter(r=>r?.dir>0).length, no=list.filter(r=>r?.dir<0).length;
+      return sentence('Market pressure on the '+side+' comes from '+yes+' checks in favour, '+no+' against and '+(list.length-yes-no)+' neutral.');
+    }
+    if(id==='sidenow'){
+      const d=s.voice?.now;
+      if(x==null)return sentence('The session direction reading is missing or out of date.');
+      if(x===0)return sentence('The session trend gives neither side an advantage.');
+      if(!['CE','PE'].includes(d?.side) || !Number.isFinite(d.score))return null;
+      return sentence('The session trend favours '+(d.side==='CE'?'calls':'puts')+' with strength '+one(Math.min(4,Math.abs(d.score)))+' out of 4.');
+    }
+    if(id==='books'){
+      if(x==null)return sentence('No current book comparison supplies a directional vote.');
+      const all=model.SWITCH?.SOLD_BOOKS_COUNT===true, v=data?.agree;
+      if(Array.isArray(v?.agree) && Array.isArray(v?.disagree) && v.agree.length+v.disagree.length){
+        const size=list=>all?list.length:list.filter(r=>r?.held===true).length;
+        return sentence('Book comparisons show '+size(v.agree)+' on the same side and '+size(v.disagree)+' opposite'+
+          (all?', including any that already sold.':' among positions still open.'));
+      }
+      const peers=a.context?.peers?.rows;
+      if(!all || !Array.isArray(peers))return null;
+      return sentence('Conductor peers show '+peers.filter(r=>r.state==='for').length+' on the same side and '+peers.filter(r=>r.state==='against').length+' opposite.');
+    }
+    if(id==='sidewatch'){
+      if(x==null)return sentence('The paired option charts have no current signal for this expiry.');
+      const leg=(q,label)=>(Number.isFinite(q?.strike)?q.strike+' ':'')+label;
+      const pair=leg(data?.side?.call,'CALL')+' and '+leg(data?.side?.put,'PUT');
+      return sentence('Against yesterday’s opening AVWAP, the '+pair+' charts '+(x===0?'disagree':(x>0?'support':'oppose')+' the '+side)+'.');
+    }
+    if(id==='premium'){
+      const h=data?.hold;
+      if(x==null){
+        if(!h?.ok || !Array.isArray(h.events)) return ['Check missing','No usable premium scan.'];
+        if(h.day && h.day!==s.now?.slice(0,10) || h.expiry!=null && h.expiry!==s.w0)
+          return ['Other session','Day or expiry does not match.'];
+        const minute=t=>{const m=/^(\d\d):(\d\d)/.exec(t||'');return m?60*Number(m[1])+Number(m[2]):NaN;};
+        if(Math.abs(minute(h.t)-minute(s.now?.slice(11))) * 60>callCfg.old.premium)
+          return ['Scan too old','Premium scan outside the freshness window.'];
+        return ['No active flag','No active event on either side. This check contributes no points and no weight.'];
+      }
+      const label=x===0?'Both sides':x>0?'Same side':'Other side';
+      return [label,'The scan covers nearby strikes. Both sides active gives a neutral vote.'];
+    }
+    if(id==='desks'){
+      if(x==null) return ['Awaiting card','No current, ready trade card with readings.'];
+      let plus=0,minus=0,n=0;
+      for(const d of data?.card?.desks||[]) for(const r of d?.readings||[]){
+        n++; if(r?.verdict==='fewer') plus++; else if(r?.verdict==='more') minus++;
+      }
+      return [plus || minus ? plus+' fewer · '+minus+' more':'No clear edge',
+        'Of '+n+' pattern checks, '+plus+' showed fewer losses than usual and '+minus+' more. Equal counts give zero.'];
+    }
+    if(id==='lab'){
+      if(x==null) return ['Awaiting path','No fresh forecast with a usable mean and uncertainty.'];
+      const path=data?.lab?.path, r=path?.find(v=>v?.h===120)||path?.find(v=>v?.h===60);
+      if(!Number.isFinite(r?.mu) || !(r.sd>0)) return null;
+      const horizon=r.h===120?'2m':'1m';
+      return [horizon+' · '+(x===0?'No lean':r.mu>0?'Nifty up':'Nifty down'),
+        'Nifty '+horizon+' forecast '+(r.mu/r.sd).toFixed(3)+' standard deviations. Below 0.15 in magnitude is neutral, 0.35 or more is full strength.'];
+    }
+    return null;
+  }
   // F5 during a trade: this tab's last figures come back with their true age. The key holds the day, the option and the
   // purchase, so nothing can come back for another one. A changed call or switch has its own shelf.
   const SHELF='apex.view'+recordKey.slice('apex.liveCall'.length); let shelved=0;
@@ -320,6 +478,88 @@
     } else m.turn=null;
     return m.lend?x:null;
   }
+  // A live annotation, never a tenth vote. The same net contribution that makes
+  // the cash row (already signed for the option) must move from one material side
+  // to the other DURING this purchase. A first sighting can only be a leader.
+  const STOCK_MATERIAL=.20, STOCK_CROSS_S=30, STOCK_SHOW_S=12;
+  let stockTrack=null;
+  function trackStocks(s,key,src) {
+    const p=s.pos, at=src?.at, row=src?.rows?.[1], f=row?.facts, rec=f?.record;
+    if(!p || !Number.isFinite(p.t_in) || !(p.t_in>0) || p.mark_stale || src?.holdReason ||
+       src?.side!==p.rr || src.strike!==p.strike || src.qty!==p.qty || !Number.isFinite(at) ||
+       at<p.t_in || at>s.published_s || s.published_s-at>LEND_S || row?.id!=='stocks' ||
+       !(row.quality>0) || rec?.side!==p.rr || !(rec.limit_s>0)) return null;
+    let votes=f.tradeVotes;
+    const local=Array.isArray(votes);
+    if(!local) {
+      // A cold tab can borrow the observer's own table before accumulating a
+      // minute of pairs. It gives signed points for the twelve largest only.
+      const tab=f.tables?.find?.(t=>t?.head?.[5]==='Points for' && t.head[6]==='Points against' &&
+        t.head[8]==='Source' && t.head[9]==='Age s');
+      if(!Array.isArray(tab?.rows)) return null;
+      votes=tab.rows.filter(r=>Array.isArray(r) && Number.isFinite(r[5]) && Number.isFinite(r[6]) && Number.isFinite(r[9]))
+        .map(r=>[r[0],r[1],r[5]+r[6],Number.parseInt(r[7],10),r[8],at-r[9]]);
+    }
+    const id=JSON.stringify([key,p.qty,s.reconnects,s.blackout?.gaps_today,local,rec.weights_asof]);
+    const prev=stockTrack?.id===id && at>=stockTrack.at && at-stockTrack.at<=3 ? stockTrack:null;
+    const by=new Map(), limit=Math.min(10,rec.limit_s);
+    let best=null;
+    for(const [symbol,w,net,n,source,stamp] of votes){
+      if(!symbol || typeof symbol!=='string' || !Number.isFinite(w) || !(w>0 && w<=100) || !Number.isFinite(net) ||
+         ![1,2,3].includes(n) || !['candle','primary'].includes(source) || !Number.isFinite(stamp) ||
+         stamp<p.t_in || stamp>at || at-stamp>limit || by.has(symbol)) continue;
+      const last=prev?.by.get(symbol);
+      const same=last && last.w===w && last.n===n && last.source===source && stamp>=last.stamp;
+      const prior=same && at-last.base?.at<=STOCK_CROSS_S ? last.base:null;
+      const material=Math.abs(net)>=STOCK_MATERIAL;
+      const cross=material && prior && net*prior.net<0 && at>prior.at && stamp>prior.stamp;
+      const keep=material && same && last.net*net>0 && at-last.change?.at<=STOCK_SHOW_S;
+      const change=cross?{at,from:prior.net}:keep?last.change:null;
+      // Repainting the same publication must not turn its change into zero.
+      // A new mark is comparable only on the same feed, weight and horizons.
+      const delta=!same?null:at>prev.at && stamp>last.stamp?net-last.net:
+        at===prev.at && stamp===last.stamp && net===last.net?last.delta:null;
+      const x={symbol,w,net,n,source,stamp,change,delta,base:material?{net,at,stamp}:prior};
+      by.set(symbol,x);
+      if(!material) continue;
+      // A fresh reversal takes priority over a continuing leader. Compare
+      // simultaneous reversals by absolute impact, independent of trade side.
+      const rank=change?.at??0, top=best?.change?.at??0;
+      if(!best || rank>top || rank===top && Math.abs(net)>Math.abs(best.net)) best=x;
+    }
+    let event=null;
+    if(best){
+      const {symbol,w,net,n,source,stamp,change}=best, tone=net>0?'for':'against';
+      const pts=x=>(x>0?'+':'−')+Math.abs(x).toFixed(2);
+      const action=change?'turned '+tone:tone==='for'?'supports':'opposes';
+      const line=symbol+' '+action+' '+(p.rr==='CE'?'CALL':'PUT')+' · '+pts(net)+' stock pts';
+      const detail=(change?'Previously '+pts(change.from)+' on this trade. ':'Largest material contribution now. ')+
+        Number(w.toFixed(2))+'% Nifty weight · '+n+'/3 intervals · '+source+' · '+by.size+' matched '+
+        (local?'stocks. ':'of the top 12. ')+'Already included in the 20 stock points. A turn requires at least 0.20 on each side within 30s.';
+      event={symbol,tone,line,detail,kind:change?'change':'leader',at:change?.at??at,validUntil:Math.min(stamp+limit,at+LEND_S)};
+    }
+    return {id,key,by,at,event,limit,local};
+  }
+  // Both sides of the same sampled stock row. A name need not have turned or
+  // reached the alert threshold to explain the score. Do not rank an expired mark.
+  function stockDrivers(track,now){
+    if(!track || !Number.isFinite(now) || now<track.at || now-track.at>LEND_S)return null;
+    const support=[],oppose=[];
+    let matched=0,validUntil=track.at+LEND_S;
+    for(const x of track.by.values()){
+      const expiry=x.stamp+track.limit;
+      if(now>expiry)continue;
+      matched++; validUntil=Math.min(validUntil,expiry);
+      if(!x.net)continue;
+      const side=x.net>0?support:oppose;
+      const place=!side[0] || Math.abs(x.net)>Math.abs(side[0].points)?0:1;
+      if(place===1 && side[1] && Math.abs(x.net)<=Math.abs(side[1].points))continue;
+      if(!place && side[0])side[1]=side[0];
+      side[place]={symbol:x.symbol,weight:x.w,points:x.net,delta:x.delta};
+    }
+    return matched?{support,oppose,matched,scope:track.local?'local':'top12',
+      at:track.at,ageMs:Math.round(1000*(now-track.at)),validUntil}:null;
+  }
   // The sentence under the map of levels, for the side shown. The same words as insight-levels.js (a test compares them).
   const room=(r,rr)=>{const up=rr==='CE',x=up?r.above:r.below,n=x?x.held+x.failed:0;
     return x?'Room '+(up?'up':'down')+' '+Math.round(x.away)+' · '+(n?'tested '+n+', held '+x.held:'not tested yet'):'No level '+(up?'above':'below')+' in view';};
@@ -353,10 +593,17 @@
       m.at=at; m.call=c; m.said=w.call||c; m.share=share; m.depth=model.callDepth(c);
       for(const r of c.rows) if(r.weight>0 && r.x!=null) m.rows.set(r.id,{x:r.x,points:share.by[r.id]??0,at,...(six&&r.id==='evidence'?{from:'observer',read:six.at}:{})});
     }
+    m.hints={};
+    if(c && c.n>0) for(const r of c.rows) if(r.weight>0){
+      try { m.hints[r.id]=tileHint(s,r.id,r.x,a,six); } catch { /* optional explanation */ }
+    }
     const src=six?.rows.some(r=>r.facts)?six:a, rows=Array.isArray(src.rows)?src.rows:[], quiet=(k,v)=>{
       const was=m.lines[k];
       if(v && (!was || was.v===v || at-was.changed>=LINE_S)) m.lines[k]={v,at,changed:was?.v===v?was.changed:at};
     };
+    if(s.pos){
+      try { stockTrack=trackStocks(s,key,src); } catch { stockTrack=null; }
+    }
     quiet('stocks',rows[1]?.quality?rows[1].face:''); quiet('queue',rows[2]?.quality?rows[2].face:'');
     // Lights: one that goes blind for a moment keeps its last answer for ten seconds.
     const steps=rows[0]?.facts?.steps;
@@ -388,6 +635,7 @@
   function remember() {
     fault=false;
     const s=state;
+    if(!s?.pos) stockTrack=null;
     // Always from this tab's own reading. The fold may show the observer's in its place for a second; a total that
     // followed it would jump between two histories.
     if(!frame || !own || !s || !model?.callShares) return;
@@ -448,17 +696,24 @@
       if(closed || s && !p && NOT_FLAT.has(id)) return {...base,state:'none'};
       if(m?.idle?.includes(id)) return {...base,state:'none',say:what+' · shown elsewhere, not counted in the total'};
       const r=has?m.rows.get(id):null, counted=!!r && r.at===m.at;
+      const hint=m?.hints?.[id];
+      if(hint && state1==='live'){
+        if(hint[0])base.hint=hint[0];
+        base.say=(hint[0]?what+'. ':'')+hint[1]+(r && !counted?' Earlier reading shown separately.':'');
+      }
       if(id==='evidence' && !counted && !paused && m?.due>now) base.waitS=Math.ceil(m.due-now);
-      if(!r) return base.waitS==null?base:{...base,say:what+' · first answer in about '+base.waitS+' s'};
+      if(!r) return base.waitS==null?base:{...base,say:base.say+' · first answer in about '+base.waitS+' s'};
       const a=age(r.read??r.at);
       return {...base,points:r.points,value:Math.round(r.x*1000)/1000,state:counted&&state1!=='old'?state1:'old',ageMs:a==null?null:Math.round(1000*a),counted,from:r.from||null,
-        say:what+': '+{with:'for this option',against:'against this option',neither:'no side'}[signOf(r.x)]+(r.from?' · read by the observer until this tab has its own history':'')};
+        say:base.say+(counted?' · ':' · previously ')+{with:'for this option',against:'against this option',neither:'no side'}[signOf(r.x)]+(r.from?' · read by the observer until this tab has its own history':'')};
     });
     const mem=x=>x?{...x.v,ageMs:age(x.at)==null?null:Math.round(1000*age(x.at))}:null;
     // K2-8: the words stand for a minute after their last reading, so they carry their own age (the total beside them may be fresh).
     const said1=(k,none)=>{const on=has&&old<=OLD_S&&m.lines[k]&&age(m.lines[k].at)<=OLD_S, a=on?age(m.lines[k].at):null;
       return {line:on?m.lines[k].v:none,ageMs:a==null?null:Math.round(1000*a)};};
     const cash=typeof s?.now==='string' && s.now.slice(11,16)>='15:30';
+    const track=p && !cash && state1==='live' && stockTrack?.key===key ? stockTrack:null;
+    const event=track?.event, drivers=stockDrivers(track,now);
     const ours=!!sale && !!p && !bad && !closed && sale.key===JSON.stringify([p.key,p.t_in,p.qty]), sAge=ours?age(sale.at):null;
     const o=!p&&!closed&&pick?.other?memory.get(model.steadyKey(s,pick.other)):null, oFresh=o&&Number.isFinite(o.at)&&age(o.at)<=5;
     return Object.freeze({key:closed||bad?null:key,held:!!p,fill:Number.isFinite(p?.t_in)?p.t_in:null,strike:leg?.strike??null,side:leg?.side??null,
@@ -470,6 +725,8 @@
       rows,sale:ours?{net:sale.net,units:sale.units,of:sale.qty,ageMs:sAge==null?null:Math.round(1000*sAge),state:sAge!=null&&sAge<=(model.SALE?.fresh_s??3)?'live':'old',est:sale.est}:null,
       cost:has&&m.cost&&(p?m.cost.rs!=null:m.cost.inOut!=null&&state1==='live')?m.cost:null,avwap:has&&m.steps?m.steps.map(x=>({label:x.label,state:x.state})):[],
       stocks:said1('stocks',closed||cash?'Cash market closed at 15:30':'Waiting for the stocks'),queue:said1('queue',closed?'Session closed':'Waiting for order changes'),
+      ...(event && now>=event.at && now<=event.validUntil ? {stockEvent:{...event,ageMs:Math.round(1000*(now-event.at))}}:{}),
+      ...(drivers?{stockDrivers:drivers}:{}),
       levels:has?mem(m.levels):null,oi:has?mem(m.oi):null,tilt:has?mem(m.tilt):null,
       other:oFresh?{strike:pick.other.strike,side:pick.other.side,shown:whole(o.share.total),word:o.call.n>=callCfg.min?o.said.badge:'TOO FEW ANSWERS',tone:o.call.n>=callCfg.min?words[o.said.bucket]||'none':'none'}:null});
   }
@@ -885,6 +1142,7 @@
   }
   let paintedFor=null;   // the option the fold was last drawn for
   function pause(message='Scores paused · waiting for fresh evidence',local=false,left=null){
+    stockTrack=null;
     try{saleTick();}catch{ if(saleBox) saleBox.hidden=true; }
     clearTimeout(queued);queued=null;paintKey='';
     // Only the headline and status change during recovery. A countdown
@@ -1075,7 +1333,9 @@
     }
   }
   function refresh() { if (!paused && state) update(state,true); }
+  window.addEventListener?.('pagehide',()=>saveRecentSR(true));
   document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)saveRecentSR(true);
     if(document.hidden || !frame || classic) return;
     checkAge(4500);
     if(!paused) delayedPaint();
@@ -1170,7 +1430,8 @@
       focus.focus({preventScroll:true});
       const bar=document.querySelector('header.bar');
       const align=()=>{
-        const inset=bar && getComputedStyle(bar).position==='sticky' ? bar.getBoundingClientRect().height : 0;
+        const css=bar && getComputedStyle(bar);
+        const inset=css?.position==='sticky' ? Math.max(0,bar.getBoundingClientRect().height+(parseFloat(css.top)||0)) : 0;
         const delta=node.getBoundingClientRect().top-inset-12;
         if(Math.abs(delta)>1) window.scrollBy({top:delta,behavior:'instant'});
       };

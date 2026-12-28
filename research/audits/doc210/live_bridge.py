@@ -6,6 +6,7 @@ Only the worker performs calculations, disk writes and HTML rendering.
 """
 
 import os
+from operator import is_
 from pathlib import Path
 from multiprocessing import shared_memory
 import struct
@@ -31,6 +32,17 @@ FRAME = struct.Struct("<QQQ")
 # maximum producer time (ns), count exceeding remaining cadence budget.
 HEAD, TAIL, STOP, FAULT, HEART, MAX_NS, LATE, ALREADY_LATE = range(0, 64, 8)
 PEAK_VERSION, PEAK_SEQ, PREP_NS, LEFT_NS, MAX_EXCESS_NS = range(64, 104, 8)
+# Optional observations in the unused part of the original header. Only
+# unpack a record between matching even version reads. Never move SLOT_MAP.
+PEAK_DETAIL = 104
+DETAIL = struct.Struct("<QQIIII")  # step epoch ns, check ns, flags, updates, JSON bytes, pending
+MINUTE_VERSION, MINUTE_DETAIL = 136, 144
+# Each minute retains its own preparation/check split even if the session
+# record is hours old. The slot map still starts at exactly byte 256.
+MINUTES = struct.Struct("<" + "QQQQQIIII" * 2)
+assert PEAK_DETAIL + DETAIL.size <= MINUTE_VERSION and MINUTE_DETAIL + MINUTES.size <= SLOT_MAP
+MINUTE_NS = 60_000_000_000
+GREEKS, FORECAST, REGISTRY, CHECK, FAST_CHECK, ONE_HZ = 1, 2, 4, 8, 16, 32
 ERROR = {1: "Comparison buffer full", 2: "Live input capture failed",
          3: "Native step failed", 4: "Comparison service exited",
          5: "Native book or signal error", 6: "Worker heartbeat missing"}
@@ -45,6 +57,8 @@ CONTEXT = ("now_s w0 spot spot_hi spot_lo spot_age fut fut_mid fut_age fut_ltp s
 DOM = ("dir", "r15", "z", "sigma15", "S_up", "S_dn", "S_up_nv", "S_dn_nv")
 GEN = ("n01_rev", "ctl_flow", "ctl_breadth")
 PRED = ("p02_clock", "p05_adaptive")
+OPTION_FIELDS = ("key", "id", "strike", "expiry", "rr", "week")
+WARM_ROWS = 160  # Initial capacity only. Never a cap on instruments or forecasts.
 
 
 def get(buf, offset):
@@ -74,8 +88,52 @@ def dumps(data):
     return orjson.dumps(data, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS)
 
 
+def _message(data):
+    # JSON keys in the usual payload are already strings. Keep the original
+    # encoder for nested numeric keys, e.g. nonstandard or restored metadata.
+    try:
+        return orjson.dumps(data, option=orjson.OPT_SERIALIZE_NUMPY)
+    except TypeError:
+        return dumps(data)
+
+
 def _fields(row, keys):
     return {k: row[k] for k in keys if k in row}
+
+
+def _worker_probe(proc):
+    """Windows x64 only. Keep the GIL for one strictly zero-time status query.
+
+    Popen.poll uses the same wait but releases the GIL even for timeout=0.
+    Getting it back can block behind another Python thread. Bind the owned
+    process handle once. No PID lookup, extra handle, thread or blocking wait.
+    Unsupported hosts, missing internals and unexpected results use Popen.
+    """
+    if sys.platform != "win32" or sys.maxsize != 2**63 - 1:
+        return None
+    try:
+        import ctypes as C
+        handle = C.c_void_p(int(proc._handle))
+        if not handle.value:
+            return None
+        wait = C.PyDLL("kernel32.dll").WaitForSingleObject
+        wait.argtypes = C.c_void_p, C.c_uint32
+        wait.restype = C.c_uint32
+    except (AttributeError, OSError, TypeError, ValueError, OverflowError):
+        return None
+
+    def exited():
+        try:
+            result = wait(handle, 0)
+        except (OSError, C.ArgumentError):
+            result = None
+        if result == 258:  # WAIT_TIMEOUT
+            return False
+        if result == 0:    # WAIT_OBJECT_0, including a clean exit
+            return True
+        return proc.poll() is not None
+
+    return exited
 
 
 class Capture:
@@ -86,9 +144,34 @@ class Capture:
         self.tracked = None
         self.version = None
         self.greeks_time = None
+        self.greek_ids = self.greek_names = None
+        self.greek_projection = None
+        self.flags = self.updates = 0
         self.edge_source = None
         self.edge_time = None
         self.edge_bytes = None
+        # Private scratch space. Fragment owns immutable bytes before reuse.
+        self.edge_rows = [[None] * 4 for _ in range(WARM_ROWS)]
+        self.option_rows = [dict.fromkeys(OPTION_FIELDS) for _ in range(WARM_ROWS)]
+
+    def _options(self, options):
+        # Allocate the common registry projection before the first decision.
+        # Use the old sparse projection for incomplete or unusual registries.
+        rows = self.option_rows
+        count = len(options)
+        if count > len(rows):
+            rows.extend(dict.fromkeys(OPTION_FIELDS) for _ in range(count - len(rows)))
+        try:
+            for row, opt in zip(rows, options):
+                row["key"] = opt["key"]
+                row["id"] = opt["id"]
+                row["strike"] = opt["strike"]
+                row["expiry"] = opt["expiry"]
+                row["rr"] = opt["rr"]
+                row["week"] = opt["week"]
+        except KeyError:
+            return [_fields(opt, OPTION_FIELDS) for opt in options]
+        return rows[:count]
 
     def encode(self, eng):
         ctx = eng.ctx
@@ -126,20 +209,42 @@ class Capture:
                         or fault.rsplit(" ", 1)[-1] in self.refs):
                     raise NativeFault(fault)
             eng._shadow24_faults.clear()
+        flags = 0
         if eng.reg_version != self.version:
+            flags |= REGISTRY
             self.version = eng.reg_version
             row["registry"] = dict(keys=eng.key, fid=eng.fut_id, spot=eng.spot_id, w0=eng.w0,
-                                   opts=[_fields(o, ("key", "id", "strike", "expiry", "rr", "week"))
-                                         for o in eng.opts],
+                                   opts=self._options(eng.opts),
                                    eq=eng.domino.eq_ids, weights=eng.domino.eq_w)
         if self.greeks_time != eng.last_greeks or "registry" in row:
-            row["greek"] = eng.greek
+            flags |= GREEKS
+            # Reuse the projection only while every key and row reference
+            # matches in order. Serialize every value afresh on every refresh,
+            # even if all 150 dictionaries were edited in place.
+            greek = eng.greek
+            # Equal numeric keys (1, 1.0, True) can serialize differently.
+            if ("registry" in row or self.greek_ids is None or len(greek) != len(self.greek_ids)
+                    or not all(map(is_, greek, self.greek_ids))):
+                ids = tuple(greek)
+                self.greek_ids = ids
+                self.greek_names = tuple(map(str, ids)) if all(type(i) is int and 0 <= i < 2**63 for i in ids) else None
+                self.greek_projection = None
+            if self.greek_names is None:
+                row["greek"] = greek
+            else:
+                projection = self.greek_projection
+                if projection is None or not all(map(is_, greek.values(), projection.values())):
+                    self.greek_projection = dict(zip(self.greek_names, greek.values(), strict=True))
+                row["greek"] = self.greek_projection
             self.greeks_time = eng.last_greeks
         for item in self.tracked:
             n, b, before = item
             controls = b.ctl
-            pe = controls.get("pending_entry")
             pos = b.pos
+            if (not controls and pos is None and before is not None
+                    and len(before) == 1 and before[0] == len(b.trades)):
+                continue
+            pe = controls.get("pending_entry")
             owner = controls.get("owner")
             wait = bool(controls.get("takeover_wait"))
             # Short state is distinct from *any* pending, open, owned or
@@ -184,12 +289,23 @@ class Capture:
             # Pred.update replaces cur for each forecast. Reuse only that
             # immutable projection, never cached signals, prices or orders.
             if self.edge_source is not pred.cur or self.edge_time != pred.now:
-                edges = [[k, r, v["edge"], v["edge_cal"]] for (k, r), v in pred.cur.items()]
-                self.edge_bytes = orjson.Fragment(dumps(edges))
+                flags |= FORECAST
+                count = len(pred.cur)
+                rows = self.edge_rows
+                if count > len(rows):
+                    rows.extend([None] * 4 for _ in range(count - len(rows)))
+                for dest, ((k, r), v) in zip(rows, pred.cur.items()):
+                    dest[0], dest[1] = k, r
+                    dest[2], dest[3] = v["edge"], v["edge_cal"]
+                self.edge_bytes = orjson.Fragment(_message(rows[:count]))
                 self.edge_source = pred.cur
                 self.edge_time = pred.now
             row["pred"] = [_fields(pred.sig, PRED), pred.now, pred.line_out, self.edge_bytes]
-        return dumps(row), memoryview(snap).cast("B")
+        # A one-dimensional view of the same bytes avoids exporting a
+        # structured PEP 3118 format descriptor for every quote field.
+        self.flags, self.updates = flags, len(row["updates"])
+        raw = snap.view("u1") if getattr(snap, "ndim", 0) == 1 and hasattr(snap, "view") else snap
+        return _message(row), memoryview(raw).cast("B")
 
 
 class Producer:
@@ -202,13 +318,16 @@ class Producer:
         self.detail = ""
         self.max_ns = self.late = self.already_late = 0
         self.max_excess = 0
+        self._probe = None
+        self.minute = -1
+        self.recent = self.previous = (0,) * 9
 
     def fail(self, code):
         if not self.paused:
             self.paused = True
             put(self.buf, FAULT, code)
 
-    def send(self, eng, deadline=None, *, started=None):
+    def send(self, eng, deadline=None, *, started=None, check_ns=None):
         if self.paused:
             return
         if started is None:
@@ -242,8 +361,22 @@ class Producer:
             # publishes the frame only after all bytes are in place.
             put(buf, HEAD, self.seq)
             ended = time.perf_counter_ns()
-            if ended - started > self.max_ns:
-                self.max_ns = ended - started
+            elapsed = ended - started
+            stamp = getattr(eng, "_shadow24_time", None)
+            if type(stamp) is not int or not 0 < stamp < 1 << 63:
+                stamp = 0
+            minute = stamp // MINUTE_NS
+            new_minute_peak = stamp and (minute != self.minute or elapsed > self.recent[2])
+            if new_minute_peak or elapsed > self.max_ns:
+                flags = self.capture.flags
+                if check_ns is not None:
+                    flags |= CHECK
+                    if self._probe is not None:
+                        flags |= FAST_CHECK
+                if getattr(eng, "last_1hz", None) == eng.now_s:
+                    flags |= ONE_HZ
+            if elapsed > self.max_ns:
+                self.max_ns = elapsed
                 # One writer, no lock or wait. Publish one coherent peak,
                 # including the poll and all preparation before copying.
                 put(buf, PEAK_VERSION, 2 * self.seq - 1)
@@ -252,6 +385,8 @@ class Producer:
                 # Signed budget at start; INT64_MIN denotes no deadline.
                 left = deadline - started if deadline is not None else -(1 << 63)
                 put(buf, LEFT_NS, left & ((1 << 64) - 1))
+                DETAIL.pack_into(buf, PEAK_DETAIL, stamp, check_ns or 0, flags,
+                                 self.capture.updates, len(data), pending)
                 put(buf, MAX_NS, self.max_ns)
                 put(buf, PEAK_VERSION, 2 * self.seq)
             if deadline is not None and ended > deadline:
@@ -265,6 +400,17 @@ class Producer:
                 if started > deadline:
                     self.already_late += 1
                     put(buf, ALREADY_LATE, self.already_late)
+            # Based on the existing engine step clock, not the report reader's
+            # clock. Write only on a new minute or an increased minute peak.
+            if new_minute_peak:
+                if minute != self.minute:
+                    self.previous = self.recent
+                    self.minute = minute
+                self.recent = (self.seq, stamp, elapsed, prepared - started, check_ns or 0,
+                               flags, self.capture.updates, len(data), pending)
+                put(buf, MINUTE_VERSION, 2 * self.seq - 1)
+                MINUTES.pack_into(buf, MINUTE_DETAIL, *self.recent, *self.previous)
+                put(buf, MINUTE_VERSION, 2 * self.seq)
         except NativeFault as exc:
             self.detail = str(exc)
             self.fail(5)
@@ -309,6 +455,7 @@ class Link(Producer):
                 env=env, cwd=config.ROOT, creationflags=flags, stdin=subprocess.DEVNULL)
             self.birth = time.monotonic_ns()
             self.check_at = 0.
+            self._probe = _worker_probe(self.proc)
         except BaseException:
             self._release()
             raise
@@ -323,16 +470,26 @@ class Link(Producer):
         if self.paused:
             return
         handoff = time.perf_counter_ns()
-        beat = get(self.buf, HEART)
+        check_ns = None
         if started >= self.check_at:
-            self.check_at = started + 1.
-            if self.proc.poll() is not None:
+            before = time.monotonic_ns()
+            beat = get(self.buf, HEART)
+            exited = self._probe() if self._probe is not None else self.proc.poll() is not None
+            checked = time.monotonic_ns()
+            check_ns = checked - before
+            # Both clocks normally start on the same engine step. If they
+            # coincide, bring the NEXT check forward by six nominal cycles
+            # to avoid repeatedly stacking it on the 1 Hz observer pass.
+            # Never defer a due check, extend a timeout or move a decision.
+            coincident = self.seq and ok and getattr(eng, "last_1hz", None) == eng.now_s
+            self.check_at = started + (.4 if coincident else 1.)
+            if exited:
                 self.fail(4)
             # Until its first heartbeat the worker is still loading the engine library
             # (5 to 150 s measured on a busy laptop); after it, 12 s of silence is a fault.
-            elif time.monotonic_ns() - (beat or self.birth) > (12_000_000_000 if beat else 300_000_000_000):
+            elif checked - (beat or self.birth) > (12_000_000_000 if beat else 300_000_000_000):
                 self.fail(6)
-        if not self.paused and not self.seq and not beat:
+        if not self.paused and not self.seq and not get(self.buf, HEART):
             # Nothing has been sent yet, so nothing is lost: the first frame carries the whole state.
             eng.__dict__.pop("_shadow24_faults", None)
             return
@@ -345,7 +502,7 @@ class Link(Producer):
             self.fail(3)
         elif not self.paused:
             # Live loop retains a minimum 5 ms sleep on its 100 ms cadence.
-            self.send(eng, int((started + .095) * 1e9), started=handoff)
+            self.send(eng, int((started + .095) * 1e9), started=handoff, check_ns=check_ns)
         if self.paused:
             suffix = f" ({self.detail})" if self.detail else ""
             self.log("SHADOW 24 stopped comparing: " + ERROR[get(self.buf, FAULT)] + suffix)

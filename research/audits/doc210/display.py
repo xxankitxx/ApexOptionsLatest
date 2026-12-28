@@ -93,11 +93,26 @@ def render(report) -> str:
     stamp = written if status == "Tracking" and _number(written) else 0
     lag = report.get("lag_ms")
     timing = ""
+    recent = " · ".join(
+        f'{_text(p["step_ist"][:5])} IST <b>{p["us"] / 1000:.3f} ms</b>'
+        for p in (report.get("minute_peaks") or ())[:2]
+        if isinstance(p, dict) and isinstance(p.get("step_ist"), str) and _number(p.get("us")))
+    if recent:
+        recent = f'<small>Handoff highs by minute · {recent} · latest minute may be partial</small>'
+    priority = report.get("worker_priority")
+    if priority and priority != "BELOW_NORMAL_PRIORITY_CLASS":
+        notice += (f'<aside role="status">Comparison worker priority · {_text(priority)}'
+                   ' · expected below normal on Windows</aside>')
     if report.get("peak_frame") and _number(report.get("peak_budget_us")):
         left = report["peak_budget_us"] / 1000
         budget = f"{left:.2f} ms left" if left >= 0 else f"{-left:.2f} ms already late"
-        timing = (f'<small>Peak at frame {_text(report["peak_frame"])} · {budget} at start'
-                  f' · Prepare {_text(report.get("peak_prepare_us"))} µs'
+        clock = f' · Step {_text(report["peak_step_ist"])} IST' if report.get("peak_step_ist") else ""
+        check = ""
+        if "peak_check_us" in report:
+            check = (f' (includes {_text(report["peak_check_us"])} µs worker check)'
+                     if _number(report["peak_check_us"]) else " (no worker check)")
+        timing = (f'<small>Peak at frame {_text(report["peak_frame"])}{clock} · {budget} at start'
+                  f' · Prepare {_text(report.get("peak_prepare_us"))} µs{check}'
                   f' · Publish {_text(report.get("peak_publish_us"))} µs'
                   f' · Most time beyond budget added by handoff {_text(report.get("max_excess_us"))} µs</small>')
     n = len(books)
@@ -123,7 +138,7 @@ def render(report) -> str:
 <span>Comparable <b>{ready} / {n}</b></span>
 <span>Lag <b>{f'{lag:,.0f} ms' if _number(lag) else '—'}</b></span>
 <span>Frames sent / processed <b>{_text(report.get('sent'))} / {_text(report.get('steps'))}</b></span></div>
-<small>{origin} {_text(session)} · Peak handoff {_text(report.get('max_capture_us'))} µs
+{recent}<small>{origin} {_text(session)} · Peak handoff {_text(report.get('max_capture_us'))} µs (session)
  · Crossed 95 ms during handoff {_text(report.get('budget_crossings'))} times
  · Already late {_text(report.get('already_late'))} times</small>{timing}
 <aside id="stale" data-stamp="{stamp}" role="alert" {'hidden' if status != 'Tracking' else ''}>

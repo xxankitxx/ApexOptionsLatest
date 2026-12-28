@@ -7,6 +7,7 @@ leg invalidates all later sizing. Never repair it with a subsequent quote.
 
 from apex import config
 from apex.engine import truefill
+from apex.engine.summit_net import depth_mark
 from apex.engine.summit_entry import fees, finite, fresh
 
 
@@ -33,6 +34,7 @@ class NetLedger:
         self._held = None
         self._open = self._pending = False
         self._issue = ""
+        self._peaks = None
 
     def update(self, book, ctx):
         """Observe after the native book step, including any risk-only step."""
@@ -55,6 +57,8 @@ class NetLedger:
                 self._seen += 1
             if pos:
                 self._observe_entry(book, pos, ctx)
+                if self._held["qty"]:
+                    self._observe_marks(ctx)
             elif self._held:
                 raise ValueError("holding disappeared without a close")
         except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
@@ -65,6 +69,7 @@ class NetLedger:
             if _identity(self._held) != _identity(p):
                 raise ValueError("holding replaced without a matching close")
             return
+        self._peaks = {"print": None, "full_bid": None, "invalid": 0}
         key, src, opened, entry, native = _identity(p)
         if not isinstance(key, str) or not key or not finite(opened) or opened != ctx["now_s"]:
             raise ValueError("missing entry frame")
@@ -101,6 +106,50 @@ class NetLedger:
         self._held = dict(order, qty=q, fill_entry=paid, buy_fee=round(charge, 2),
                           fill_in=basis, fill_in_why=why)
 
+    def _observe_marks(self, ctx):
+        """Worker-only evidence. Never value the holding or change a fill here."""
+        order, marks = self._held, self._peaks
+        try:
+            now = ctx["now_s"]
+            if not finite(now) or now <= order["t_in"] or (ctx.get("blackout") or {}).get("on"):
+                return
+            quote = ctx["by_key"].get(order["key"])
+            if not fresh(quote) or quote.get("key") != order["key"] or now - quote["age"] <= order["t_in"]:
+                return
+            ltp, stamp = quote.get("ltp"), quote.get("ltt")
+            # LTP remains a print, never a full-quantity exit. A new packet
+            # with a pre-entry trade does not establish an in-trade high.
+            if (finite(ltp) and ltp > 0 and finite(stamp) and order["t_in"] < stamp <= now
+                    and now - stamp <= 5 and (not marks["print"] or ltp > marks["print"][0])):
+                marks["print"] = (ltp, now, stamp)
+            # A whole-quantity sweep cannot beat the best visible bid. Avoid
+            # repeating depth work when even the first level cannot improve it.
+            if marks["full_bid"] and quote["bid"] <= marks["full_bid"][0]:
+                return
+            bid = depth_mark(ctx, quote, order, buy=False)
+            if finite(bid) and 0 < bid <= quote["bid"] + .000001 and (
+                    not marks["full_bid"] or bid > marks["full_bid"][0]):
+                stamp = int(ctx["entry_snap"]["depth_ns"][quote["id"]]) / 1e9
+                if order["t_in"] < stamp <= now:
+                    marks["full_bid"] = (bid, now, stamp)
+        except (KeyError, IndexError, TypeError, ValueError, ArithmeticError, AttributeError):
+            # A malformed observation must never invalidate the cash ledger.
+            marks["invalid"] += 1
+
+    def _observed(self, order, end):
+        out = {"invalid": self._peaks["invalid"]}
+        for key in ("print", "full_bid"):
+            mark = self._peaks[key]
+            if not mark or not order["t_in"] < mark[1] < end:
+                out[key] = None
+                continue
+            px, at, source = mark
+            q = order["qty"]
+            net = round(q * (px - order["fill_entry"]) -
+                        (order["buy_fee"] + fees(q, q * px, False, self.day)), 2)
+            out[key] = dict(price=px, at=at, source=source, indicative_net=net)
+        return out
+
     def _close(self, t, ctx):
         order = self._held
         q = order["qty"]
@@ -136,7 +185,8 @@ class NetLedger:
             raise ValueError("account cash did not reconcile")
         self.trades.append(dict(order, t_out=t["t_out"], exit=t["exit"], reason=t.get("reason"),
                                 fill_exit=sold, fill_out=basis, fill_out_why=why,
-                                fees_rs=round(charge, 2), net_rs=net, capital_after=after))
+                                fees_rs=round(charge, 2), net_rs=net, capital_after=after,
+                                observed_peaks=self._observed(order, t["t_out"])))
         self._cash = after
 
     def summary(self):

@@ -559,7 +559,7 @@
     const face=ours+'% of Nifty for it · '+theirs+'% against'+(seen<80?' · '+seen+'% seen':'')+
       (gone.length?' · '+gone.slice(0,2).join(', ')+(gone.length>2?' +'+(gone.length-2):'')+' missing':'');
     return {value,quality,face,top3:share,gone,detail:detail+split+' '+direction.trim(),reason,items,observer,attribution,scope:one.moves.length+'/50 scored',
-      overlap:Math.min(support,opposition)*.20,facts:brief ? undefined : facts(frame,dir,t,one,score,bases[0])};
+      overlap:Math.min(support,opposition)*.20,facts:brief ? undefined : facts(frame,dir,t,one,score,bases[0],!!s.pos)};
   }
 
   // Relative performance over the SAME last minute: the weighted basket's
@@ -620,7 +620,7 @@
 
   // Badges, tables and the journal record. Built only from values already
   // computed for this reading. Nothing here feeds back into the score.
-  function facts(frame,dir,t,one,score,base) {
+  function facts(frame,dir,t,one,score,base,held=false) {
     const r2=n=>n==null || !finite(n) ? null : near(n,2);
     const r3=n=>n==null || !finite(n) ? null : near(n,3);
     const signed=n=>(n>0?'+':n<0?'−':'')+Math.abs(near(n,2));
@@ -818,7 +818,16 @@
       // ep = seconds between the one-minute endpoints. chg = names whose source changed.
       prov:'late='+(frame.late==null?'?':frame.late)+'/'+lateNames.size+';cut='+cuts+(since==null?'':'@'+Number(since.toFixed(0)))+
         ';kept='+kept+';ep='+(range(0)||'?').replace('–','-')+';chg='+changed.size};
-    return {badges:badges.slice(0,10),tables,record};
+    const out={badges:badges.slice(0,10),tables,record};
+    // Page-only provenance for the live trade. Reuse the exact signed votes already
+    // included in the stock budget. Keep the observer packet and journal unchanged.
+    if(held && score && !window.evidenceObserver) Object.defineProperty(out,'tradeVotes',{
+      value:score.byWeight.map(x=>{
+        const q=moves.get(x.sym);
+        return [x.sym,q.w,x.net,x.windows,q.kind==='candle'?'candle':'primary',q.ats[0]];
+      })
+    });
+    return out;
   }
   stocks.reset = reset;
   stocks.interrupt = interrupt;

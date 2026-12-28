@@ -84,13 +84,13 @@
   "conductor",
   "2026-11-09"
  ],
- "looked_day": "2026-12-24",
+ "looked_day": "2026-12-28",
  "scoreboard": {
-  "n": 193,
-  "sum": 123.67,
-  "go_line": 1239.4,
-  "kill_line": -319.7,
-  "sd_obs": 17.05
+  "n": 197,
+  "sum": 149.85,
+  "go_line": 1244.4,
+  "kill_line": -314.7,
+  "sd_obs": 17.08
  },
- "learned_day": "2026-12-24"
+ "learned_day": "2026-12-28"
 }

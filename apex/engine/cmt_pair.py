@@ -7,7 +7,7 @@ minute. The older content (cmt_entry, cmt_basket, cmt_hold) stays as it is for e
 
 Facts read: the "eq_" ones are cmt_basket's (the 14 big stocks since the buy, signed so that plus helps the trade); the
 "acct_" and "pair_" ones are commentary.pair_facts'; the rest are commentary.build_facts'."""
-from .commentary import Template, mins, rs
+from .commentary import Template, mins, rs, rule_pct
 
 _FULL = {"HDFCBANK": "HDFC Bank", "ICICIBANK": "ICICI Bank"}
 _FALLBACK = 0.5             # this share of the best gain gone is worth a remark
@@ -25,7 +25,7 @@ def _slots(f):
     out = {"w": int(_v(f, "eq_breadth_with")), "a": int(_v(f, "eq_breadth_against")), "n": int(_v(f, "eq_n")),
            "w60": int(_v(f, "eq_with60")), "bank": _FULL.get(bank.get("sym"), bank.get("sym")),
            "move": f"{abs(_v(f, 'spot_fav')):.0f}", "paid": f"{_v(f, 'acct_paid'):.2f}", "bid_now": f"{_v(f, 'bid'):.2f}",
-           "best": f"{_v(f, 'best_pct'):+.0f} %", "now_pct": f"{_v(f, 'ret_pct'):+.0f} %".replace("-", "−"),
+           "best": rule_pct(f.get("best_pct")), "now_pct": rule_pct(f.get("ret_pct")), "lock": f.get("pair_lock_text", ""),
            "decay": rs(abs(_v(f, "theta_rs_min"))), "gap": f"{_v(f, 'spread_now'):.2f}", "age": f"{_v(f, 'quote_age'):.0f}",
            "left": mins(max(0.0, _v(f, "pair_left_s")))}
     return out
@@ -48,9 +48,9 @@ TEMPLATES = [
        "{a} of {n} big stocks have moved against this trade since the buy."),
     _r("fell_back", "premium", "warning", 86,
        lambda f: _v(f, "best_pct") >= 5 and _FALLBACK <= _v(f, "giveback_frac") < 1,
-       "The option has fallen back: best {best}, now {now_pct} by the rule's price."),
+       "By the rule's price, the gain fell from {best} to {now_pct}{lock}."),
     _r("gain_gone", "premium", "warning", 86, lambda f: _v(f, "best_pct") >= 5 and _v(f, "giveback_frac") >= 1,
-       "All of the best gain ({best}) is gone; the option is at {now_pct} by the rule's price."),
+       "By the rule's price, the full gain ({best}) is gone · now {now_pct}{lock}."),
     _r("option_lags", "premium", "warning", 80, lambda f: _v(f, "spot_fav") >= _MOVE and f.get("acct_up") is False,
        "Nifty has moved {move} points your way, but the option sells for {bid_now}, under the {paid} paid."),
     _r("stocks_leaving", "basket", "warning", 78,

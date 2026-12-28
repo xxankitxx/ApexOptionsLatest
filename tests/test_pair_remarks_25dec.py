@@ -24,9 +24,9 @@ CASES = {   # key: (facts that make it true, the sentence, facts that must silen
     "stocks_against": (dict(eq_breadth_with=3, eq_breadth_against=9), "9 of 14 big stocks have moved against this trade since the buy.",
                        dict(eq_breadth_with=9, eq_breadth_against=8)),
     "fell_back": (dict(best_pct=11.0, giveback_frac=0.6, ret_pct=4.4),
-                  "The option has fallen back: best +11 %, now +4 % by the rule's price.", dict(best_pct=11.0, giveback_frac=0.4)),
+                  "By the rule's price, the gain fell from +11 % to +4.4 %.", dict(best_pct=11.0, giveback_frac=0.4)),
     "gain_gone": (dict(best_pct=7.0, giveback_frac=2.08, ret_pct=-7.6),
-                  "All of the best gain (+7 %) is gone; the option is at −8 % by the rule's price.", dict(best_pct=7.0, giveback_frac=0.99)),
+                  "By the rule's price, the full gain (+7 %) is gone · now −7.6 %.", dict(best_pct=7.0, giveback_frac=0.99)),
     "option_lags": (dict(spot_fav=12.4, acct_up=False, bid=98.2), "Nifty has moved 12 points your way, but the option sells for 98.20, under the 100.00 paid.",
                     dict(spot_fav=12.4, acct_up=None)),
     "stocks_leaving": (dict(eq_breadth_with=5, eq_with60=9, eq_breadth_chg60=-4), "5 big stocks help this trade now; it was 9 a minute ago.",
@@ -110,6 +110,39 @@ def test_the_verdicts_reasons_are_plain_words():
 def test_a_share_of_the_gain_is_never_over_100(gf, words):
     v = C.verdict_of(dict(best_pts=9.0, best_pct=7.0, giveback_frac=gf, giveback_pct=14.6), 12.0)
     assert v["reason"].startswith(words) and not re.search(r"[1-9]\d\d ?%", v["reason"])
+
+
+@pytest.mark.parametrize("entry, high, trigger", [(136.65, 161.10, "161.25"), (136.80, 161.40, "161.43")])
+def test_lock_commentary_uses_the_rule_entry_and_confirmed_state(entry, high, trigger):
+    ctx = dict(now_s=400.0, now_dt=datetime(2026, 12, 28, 10, 30, 12))
+    pos = dict(t_in=100.0, entry=entry, fill_entry=entry + .7, true_fill=True, src="spot_orb45", rr="CE")
+    base = dict(FACTS, dir=1, entry=entry, best_pts=high-entry, best_pct=100*(high-entry)/entry,
+                giveback_frac=.8, ret_pct=3.14, ltp=entry*1.0314)
+    before = dict(pos)
+    f = dict(base)
+    exits = C.pair_facts(f, ctx, pos)
+    line = say(T["fell_back"], f)
+    verdict = C.pair_verdict(f, exits, 12.0)
+    assert pos == before and verdict["level"] == "WATCH" and verdict["score"] == .8
+    assert f"({trigger})" in " ".join(dc._pair_exit_words(ctx, pos, ctx["now_s"]))
+    for text in (line, verdict["reason"]):
+        assert f"lock unconfirmed (needs ₹{trigger})" in text and "+18 %" not in text
+    assert "+3.14 %" in line
+    if entry == 136.65:
+        assert "+17.89 %" in line
+    # Even an observed high above the threshold cannot stand in for confirmation.
+    f.update(best_pct=21.0)
+    C.pair_facts(f, ctx, pos)
+    assert "lock unconfirmed" in say(T["fell_back"], f)
+    C.pair_facts(f, ctx, dict(pos, lock_armed=True, lock_floor=148.50))
+    assert "lock armed (floor ₹148.50)" in say(T["fell_back"], f)
+    C.pair_facts(f, ctx, dict(pos, src="apex_edge"))
+    assert "lock" not in say(T["fell_back"], f)
+
+
+def test_rule_return_does_not_round_a_near_miss_to_the_lock_threshold():
+    assert C.rule_pct(17.9999) == "under +18 %"
+    assert C.rule_pct(18) == "+18 %"
 
 
 def test_the_sellers_reason_names_the_reading_that_is_true():

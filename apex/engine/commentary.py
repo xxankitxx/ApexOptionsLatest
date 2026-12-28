@@ -94,6 +94,16 @@ def pct(x, nd=1):
     return "—" if x is None else f"{x:+.{nd}f} %"
 
 
+def rule_pct(x):
+    """Compact rule-price return. Never round a near miss up across a whole percent."""
+    if x is None or not math.isfinite(x):
+        return "—"
+    value = f"{x:+.2f}".rstrip("0").rstrip(".")
+    if x > 0 and "." not in value and x < int(value):
+        return f"under {value} %"
+    return value.replace("-", "−") + " %"
+
+
 def mins(s):
     if s is None:
         return "—"
@@ -348,13 +358,13 @@ def verdict_of(f: dict, trail: float) -> dict:
     if bp >= 0.5 * trail and gf >= 0.6:
         # under the entry the share passes 100 %, and "208 % of the gain is gone" says nothing
         part = "all" if gf >= 1 else f"{100 * gf:.0f} %"
-        rules.append(("EXIT-SOON", 0.8, f"{part} of the best gain (+{f['best_pct']:.0f} %) is gone"))
+        rules.append(("EXIT-SOON", 0.8, f"{part} of the best gain ({rule_pct(f['best_pct'])}) is gone{f.get('pair_lock_text', '')}"))
     if (f.get("sync_against") or 0.0) >= 0.5 and f.get("z_for", 0.0) <= -1.0:
         rules.append(("EXIT-SOON", 0.75, f"big stocks have turned against you: {100 * f['sync_against']:.0f} % of Nifty by weight"))
     if sd is not None and sd <= 0.5 * trail:
         rules.append(("WATCH", 0.7, f"spot {sd:.1f} pts from the stop"))
     if bp >= 0.5 * trail and gf >= 0.35:
-        rules.append(("WATCH", 0.6, f"{'all' if gf >= 1 else f'{100 * gf:.0f} %'} of the best gain (+{f['best_pct']:.0f} %) is gone"))
+        rules.append(("WATCH", 0.6, f"{'all' if gf >= 1 else f'{100 * gf:.0f} %'} of the best gain ({rule_pct(f['best_pct'])}) is gone{f.get('pair_lock_text', '')}"))
     if f.get("sellers_q") == "REFILLING" and f.get("sellers_o") == "REFILLING" and (f.get("prem_slope60") or 0.0) < 0:
         rules.append(("WATCH", 0.55, "new sell orders keep coming on your option and its price is slipping"))
     if (f.get("top_hurter_pts") or 0.0) <= -3.0 and f.get("n_hurting", 0) > f.get("n_helping", 0):
@@ -367,7 +377,7 @@ def verdict_of(f: dict, trail: float) -> dict:
         rules.append(("WATCH", 0.4, "data gap: the stop cannot be trusted until fresh quotes arrive"))
     # evidence FOR holding (only these can justify a HOLD)
     if f.get("trail_armed") and (f.get("locked_pts") or 0.0) > 0:
-        rules.append(("HOLD", 0.8, f"the trail locks {f['locked_pts']:+.1f} spot pts; the stop is past your entry"))
+        rules.append(("HOLD", 0.8, f"the trailing trigger is {f['locked_pts']:+.1f} spot pts beyond entry"))
     if (f.get("sync_for") or 0.0) >= 0.5 and f.get("z_for", 0.0) >= 0:
         rules.append(("HOLD", 0.7, f"{100 * f['sync_for']:.0f} % of Nifty by weight is moving your way"))
     gone = {"PULLED": "being withdrawn", "DRAIN-FAST": "falling fast"}
@@ -440,6 +450,14 @@ def pair_facts(f, ctx, pos):
     from .. import config
     from .decision_commentary import pair_ladder
     rules, levels = pair_ladder(ctx, pos, ctx["now_s"])
+    # A peak in the observed price path does not itself arm a lock. Only the
+    # source book's own lock state may identify an active floor at this time.
+    f["pair_lock_text"] = ""
+    for level in levels:
+        if level["kind"] == "LOCK_ARM":
+            f["pair_lock_text"] = f" · lock unconfirmed (needs ₹{level['px']:.2f})"
+        elif level["kind"] == "LOCK":
+            f["pair_lock_text"] = f" · lock armed (floor ₹{level['px']:.2f})"
     h, m = (int(x) for x in rules["flat_at"].split(":"))
     f.update(flatten_hms=rules["flat_at"],
              min_to_flatten=h * 60 + m - config.hm(ctx["now_dt"]) - ctx["now_dt"].second / 60.0)
@@ -508,7 +526,7 @@ def pair_review_card(t, trades):
     if nets and all(x is not None for x in nets):
         day += f", {sum(1 for x in nets if x > 0)} won, {rs(sum(nets))} after charges"
     return {"grade": None, "lines": [f"{pair_name(t.get('src'))}'s trade, held {mins(t.get('hold_s'))}: {pair_reason(t.get('reason'))}.",
-                                     f"By the rule's price it closed at {pct(t['ret_pct'])}; its best was {pct(best)}.", day + "."]}
+                                     f"By the rule's price it closed at {rule_pct(t['ret_pct'])}. Its best was {rule_pct(best)}.", day + "."]}
 
 
 # ── the engine-side object ───────────────────────────────────────────────────────────────────────────
@@ -810,9 +828,9 @@ TEMPLATES: List[Template] = [
     Template(
         key="trail_lock", kind="trail", tone="confidence", prio=85, cooldown_s=60, step={"locked_pts": 3.0},
         when=lambda f: f.get("trail_armed") and (f.get("locked_pts") or 0) > 0,
-        phrasings=["The premium is {ret_pct:+.0f} %; the trail now locks {locked_pts:+.0f} spot pts (≈ {locked_rs_txt}) — the stop {stop_spot:.0f} is on the right side of your entry {spot_in:.0f}.",
-                   "Stop moved to {stop_spot:.0f}: {locked_pts:+.0f} spot pts are yours whatever happens next (≈ {locked_rs_txt} at delta {delta:.2f}).",
-                   "Locked in: spot can come back {stop_dist:.0f} pts before the trail fires, and it fires {locked_pts:+.0f} pts beyond where you got in."],
+        phrasings=["The trail is {locked_pts:+.0f} spot pts beyond the entry at {spot_in:.0f}. The trigger is {stop_spot:.0f}.",
+                   "The stop is now {stop_spot:.0f}. At delta {delta:.2f} the estimated move is {locked_rs_txt}. The final option fill can differ.",
+                   "Spot is {stop_dist:.0f} pts from the trailing stop. The option can still lose money after costs."],
         slots=lambda f: {"locked_rs_txt": rs(f.get("locked_rs_est"))},
         note="pos.stop_spot / pos.spot_in are the book's own numbers (D-116); the rupee figure is delta × qty, an estimate."),
     Template(
@@ -855,9 +873,10 @@ TEMPLATES: List[Template] = [
     Template(
         key="giveback", kind="premium", tone="warning", prio=88, cooldown_s=30, step={"giveback_frac": 0.1},
         when=lambda f: (f.get("best_pts") or 0) >= 6 and (f.get("giveback_frac") or 0) >= 0.35,
-        phrasings=["You have given back {giveback_pct:.0f} % of a {best_pct:+.0f} % best — the premium is {ltp:.2f} against a peak of {peak:.2f}; {guard}.",
-                   "Peak was {best_pct:+.0f} %, now {ret_pct:+.0f} %: {giveback_frac:.0%} of the gain is gone. {guard_cap} is the only thing deciding."],
-        slots=lambda f: {"peak": (f.get("entry") or 0.0) + (f.get("best_pts") or 0.0), "guard": guard_text(f),
+        phrasings=["The premium fell from {peak:.2f} ({best_return}) to {ltp:.2f} ({now_return}) under the rule. {guard_cap}.",
+                   "The best rule return was {best_return}. It is now {now_return}. {guard_cap}."],
+        slots=lambda f: {"peak": (f.get("entry") or 0.0) + (f.get("best_pts") or 0.0),
+                         "best_return": rule_pct(f.get("best_pct")), "now_return": rule_pct(f.get("ret_pct")),
                          "guard_cap": guard_text(f)[0].upper() + guard_text(f)[1:]},
         note="warning: the honesty rule — the panel must say when the gain is leaving, with the numbers."),
     Template(

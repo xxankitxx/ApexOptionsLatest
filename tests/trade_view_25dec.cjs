@@ -8,7 +8,7 @@ let n=0;const test=(name,fn)=>{n++;try{fn();}catch(e){console.error('FAIL',name,
 const near=(a,b,d=.01)=>assert(Math.abs(a-b)<=d,`${a} is not ${b}`);
 
 function page(){
-  const clock={ms:1e12},sent=[],w={dispatchEvent(){}},doc={hidden:false,getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){},
+  const frames=[],els={},clock={ms:1e12},sent=[],w={dispatchEvent(){}},doc={hidden:false,getElementById:id=>els[id]??={},querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){},
     dispatchEvent(e){sent.push(e);return true;},createElement:()=>({}),body:{}};
   w.document=doc;
   class D extends Date{static now(){return clock.ms;}}
@@ -18,10 +18,13 @@ function page(){
     cut('function councilWhy(','\n}')+'\n}',cut('const PAIR_BOOKS','// Sound and the on-screen flash'),cut('const pairOn =','function renderWaits('),cut('const ideaText =','function renderIdeas(')].join('\n');
   new Function('window','document',read('book-names.js'))(w,doc);
   const names=['window','document','Date','CustomEvent','isStale','performance','localStorage','sessionStorage','setInterval','setTimeout','matchMedia','getComputedStyle','devicePixelRatio','requestAnimationFrame','navigator'];
-  const api=new Function(...names,code+'\nreturn {set(s){S=s;live.sourceSeen=live.at=Date.now();},lot(v){LOT=v;},tradeLevels,nearHold,buysUntil,soldLine,waitsHtml,ideaText,view:()=>window.ApexTrade.view(),refresh:x=>window.ApexTrade.refresh(x)};')
-    (w,doc,D,CE,()=>flags.stale,{now:()=>clock.ms},{getItem:()=>null,setItem(){}},{getItem:()=>null,setItem(){}},()=>1,()=>1,()=>({matches:false}),()=>({getPropertyValue:()=>'#123456'}),1,()=>0,{});
+  const stream=[cut('function onTick(', 'function paintPx('),cut('function setAtmIds(', 'function renderHeader('),
+    cut('const idOf =','function isSpotMode('),cut('const MON =','const dur ='),
+    'function hdrNum(){} function paintPx(){} function updateDayRange(){} function livePos(px){window.bandPrice=px;}'].join('\n');
+  const api=new Function(...names,code+'\n'+stream+'\nreturn {register(id,key){INST[id]={key};instrumentIds.set(key,id);},onTick,strip(){setAtmIds(S);paintQuoteStrip();},set(s){S=s;live.sourceSeen=live.at=Date.now();},lot(v){LOT=v;},tradeLevels,nearHold,buysUntil,soldLine,waitsHtml,ideaText,view:()=>window.ApexTrade.view(),refresh:x=>window.ApexTrade.refresh(x)};')
+    (w,doc,D,CE,()=>flags.stale,{now:()=>clock.ms},{getItem:()=>null,setItem(){}},{getItem:()=>null,setItem(){}},()=>1,()=>1,()=>({matches:false}),()=>({getPropertyValue:()=>'#123456'}),1,fn=>frames.push(fn),{});
   api.lot(65);
-  return {...api,clock,sent,flags,w};
+  return {...api,clock,sent,flags,w,frames,els,paint(){frames.splice(0).forEach(fn=>fn());}};
 }
 const conductor=x=>({policy:'pair',owner:null,refused:[],refused_n:0,parallel:[],...x});
 const flat=(x={})=>({now:'2026-12-24 11:00:00',phase:'CTS',feed:'LIVE',champion:'conductor',spot:25000,pos:null,trades:[],book:{acct:{day_rs:0,wins:0,losses:0}},conductor:conductor(),voice:{},blackout:{on:false},...x});
@@ -61,6 +64,54 @@ test('old price: the figures stay with their age, paused then old, and never NEA
   g.set(held(PB,{pos:{last:92,mark_stale:true}}));g.clock.ms+=5000;let v=g.refresh();assert.equal(v.state,'paused');assert.equal(v.near,null);near(v.now,92);assert.equal(v.ageMs,5000);
   g.clock.ms+=61000;v=g.refresh();assert.equal(v.state,'old');near(v.now,92);g.clock.ms+=500;assert.equal(g.view().ageMs,66500);
   g.set(held({...PB,t_in:2000,trigger_t:1999},{pos:{last:null,mark_stale:true}}));v=g.refresh();assert.notEqual(v.now,92);assert.equal(v.ageMs,null);
+});
+test('range includes inter-paint prints, ignores stale and unrelated legs, resets at re-entry',()=>{
+  const g=page(),s=held(PB,{pos:{peak_pts:9,worst_pts:-6}});
+  g.set(s);let v=g.refresh();assert.equal(v.premiumHigh,109);assert.equal(v.premiumLow,94);
+  g.w.ApexTrade.observe(s.pos,115.5);g.w.ApexTrade.observe(s.pos,88.15);
+  g.w.ApexTrade.observe({...s.pos},10);g.w.ApexTrade.observe(s.pos,0);
+  g.flags.stale=true;g.w.ApexTrade.observe(s.pos,200);v=g.refresh(210);
+  near(v.premiumHigh,115.5);near(v.premiumLow,88.15);
+  g.flags.stale=false;g.set(held(PB,{pos:{t_in:1080}}));v=g.refresh();
+  near(v.premiumHigh,100);near(v.premiumLow,100);
+});
+test('the held card carries a real zero, nonzero odds and the checked entry probabilities',()=>{
+  const g=page();
+  for(const p_show of [0,63]){
+    const chips_checked={chips:[['touch',75],['target',65],['stop',22]],n:57};
+    g.set(held(PB,{pos:{win_chance:{p_show},conviction:{chips_checked}}}));
+    const v=g.refresh();assert.equal(v.chance.p_show,p_show);
+    assert.deepEqual(v.entryRace,{touch:75,target:65,stop:22,n:57,guide:false});
+  }
+});
+const packet=(id,px,age=1)=>[id,px,px-.1,px+.1,65,65,10,20,age];
+test('one trailing paint keeps every received high and low. No pre-purchase, old or cross-fill quote leaks',()=>{
+  const g=page(),p={...PB,id:3};
+  g.register(3,p.key);g.onTick(packet(3,199));g.set(held(p));assert.equal(g.refresh().now,100);
+  g.clock.ms+=30;g.onTick(packet(3,124));g.onTick(packet(3,91));g.onTick(packet(3,107));
+  assert.equal(g.frames.length,1);g.paint();const v=g.view();
+  assert.equal(g.w.bandPrice,107);assert.equal(v.now,107);assert.equal(v.premiumHigh,124);assert.equal(v.premiumLow,91);
+  near(v.bid,106.9);near(v.ask,107.1);assert.equal(v.ageMs,1);
+  g.clock.ms+=20;g.onTick(packet(3,108));g.paint();assert.equal(g.view().now,108);
+  g.clock.ms+=10;g.onTick([3,109,110,109,65,65,10,20,1]);g.paint();assert.equal(g.view().ask,null);
+  g.clock.ms+=100;g.set(held({...p,last:111}));assert.equal(g.refresh().now,111);
+  g.onTick(packet(3,15,6000));g.onTick(packet(3,170),g.clock.ms-5000);g.onTick(packet(3,0));
+  g.register(3,p.key.replace('CE','PE'));g.onTick(packet(3,900));assert.equal(g.frames.length,0);
+  g.register(3,p.key);g.clock.ms+=50;g.onTick(packet(3,116));g.set(flat());g.refresh();
+  g.set(held({...p,t_in:2000,last:101}));g.refresh();g.paint();
+  assert.equal(g.view().now,101);assert.equal(g.view().premiumHigh,101);assert.equal(g.view().premiumLow,100);
+  assert.equal(g.view().bid,null);
+});
+test('quote strip displays futures LTP and ATM legs, rolls strike, shows quote age and excludes a stale basis',()=>{
+  const g=page(),s=flat({atm:25000,w0:P.expiry,fut:24977,fut_ltp:25002});
+  g.register(0,'NIFTY|SPOT');g.register(1,'NIFTY|FUT');g.register(2,P.key);g.register(3,P.key.replace('CE','PE'));
+  g.set(s);g.strip();const label=id=>g.els[id].textContent;
+  assert.equal(label('topFut'),'25,002.00');assert.equal(label('topFutInfo'),'Last known');
+  [25000,25007,98,99].forEach((px,id)=>g.onTick(packet(id,px)));
+  assert.equal(label('topFutInfo'),'+7.00 vs spot');assert.equal(label('topCE'),'98.00');assert.equal(label('topPE'),'99.00');
+  assert.equal(label('topCEInfo'),'Bid 97.90 · Ask 98.10');assert.equal(label('topExpiry'),'Expires 29 Dec');
+  g.clock.ms+=5100;g.strip();assert.match(label('topCEInfo'),/old/);assert.equal(label('topFutInfo'),'Last known');
+  g.set({...s,atm:25050});g.strip();assert.equal(label('topCE'),'—');assert.equal(label('topPE'),'—');
 });
 test('sold: receipt of that trade, then flat with the same last trade; a new purchase removes it',()=>{
   const g=page();g.set(held(PB,{pos:{last:120}}));g.refresh();

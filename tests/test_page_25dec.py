@@ -31,7 +31,7 @@ swlegs swstate swt expiry lad pcr oi force gex qhint qpo qflow qstate qgreeks hw
 lstat books sprt ev laptopalert
 """
 
-ALWAYS = ["liveCard", "liveTiles", "liveSmall", "sessionTrades", "lights", "oneRemark", "liveAccounts", "folds"]
+ALWAYS = ["liveCard", "srHistory", "srPaper", "liveTiles", "liveSmall", "sessionTrades", "lights", "oneRemark", "liveAccounts", "folds"]
 
 
 def _read(name):
@@ -161,9 +161,18 @@ def test_the_header_keeps_one_line_and_its_words_give_way_before_its_figures():
 
 def test_results_are_whole_rupees_and_the_exact_figure_is_the_tooltip():
     js = _read("app.js")
+    # Doc 219 adds paise to fee arithmetic in the reconciliation and detailed
+    # receipt. The headline, compact result column and all other panels still
+    # show whole rupees, with the exact result in the tooltip.
+    assert 'title="${sinr2(ta.net)}' in js and '>${sinr(ta.net)}' in js
+    details = ("Fees of ${inr2(", "The account lost ${inr2(", "Effect on ${qty} units before fees",
+               "Gross ${sinr2(gross)}", "Won after fees <b", "Lost after fees <b",
+               "Fees already deducted <b", "Average net per trade <b")
     for m in re.finditer(r"(?:sinr2|inr2|accountExact\.format)\(", js):
         line = js[js.rindex("\n", 0, m.start()) + 1:js.index("\n", m.start())]
         before = line[:m.start() - (js.rindex("\n", 0, m.start()) + 1)]
+        if js.index("function ttOutcome(") < m.start() < js.index("function renderTrades(") and any(k in line for k in details):
+            continue
         assert re.match(r"\s*(const|function) ", line) and ("inr2 =" in line or "const tip" in line) or before.endswith('title="${'), line.strip()[:160]
     assert "maximumFractionDigits:0" in js[js.index("const accountINR"):js.index("const accountExact")]
 
@@ -198,7 +207,10 @@ def test_scripts_in_order_and_guarded_by_the_launcher():
     assert css[0] == "style.css" and css.index("panel-state.css") < css.index("twins.css") and "live-card.css" in css
     import run_apex
     assert {"book-names.js", "panel-state.js", "panel-state.css", "live-card.js", "live-card.css", "score-trail.js",
-            "score-trail.css", "folds.js"} <= run_apex.DASHBOARD_ASSETS
+            "score-trail.css", "folds.js", "sr-history.js", "sr-view.js", "sr-view.css", "sr-paper-view.js", "sr-paper.css"} <= run_apex.DASHBOARD_ASSETS
+    assert "sr-paper.js" not in js  # Observer owns the account, never the browser.
+    assert js.index("sr-history.js") < js.index("sr-view.js") < js.index("insights.js")
+    assert "sr-view.css" in css
     assert run_apex.missing_dashboard_files(STATIC) == []
 
 
