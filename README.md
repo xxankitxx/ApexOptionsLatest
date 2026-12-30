@@ -2,25 +2,17 @@
 
 A standalone Nifty options dashboard for **live market data and paper trading**. It buys calls or puts on paper with an all-in, whole-lot account starting at ₹1,00,000. It does not submit orders to the broker.
 
-## Snapshot of 30 December 2026
+## Snapshot of 28 December 2026
 
 [Doc 214, audit of the work of 26 to 28 December and what was mended](docs/214_AUDIT_OF_DOCS_198_TO_213_AND_MENDS_28DEC.md) · [Doc 202, AVWAP confirmation audit](docs/202_AVWAP_CONFIRMATION_AUDIT_26DEC.md) · [Doc 201, current evidence grades and shutdown investigation](docs/201_EVIDENCE_GRADES_AND_24DEC_SHUTDOWN_26DEC.md) · [Doc 200, saved grades and S/R extremes](docs/200_SAVED_GRADES_AND_DAILY_EXTREMES_26DEC.md) · [Scoring redesign](docs/199_SCORING_REDESIGN_AND_DAILY_LEVELS_26DEC.md)
 
 This snapshot includes the current application, tests, research source, documentation, trained model, learning state and selected daily summaries. From 28 December it also includes the default Breeze profile, by the owner's decision. Historical raw feeds, paper-account archives, generated work areas and large derived exports remain local. Some research links and offline audits require those original files. Use the session command below to renew the day's login.
 
-## Release checks · 30 December 2026
-
-[Forward analysis and execution estimates](docs/234_SEVEN_FORWARD_IMPROVEMENTS_AND_EVIDENCE_29DEC.md) · [Observer timings, changes and remaining stalls](docs/243_COLD_ENTRY_PROCESSOR_AND_LATENCY_30DEC.md)
-
-The observer uses the Windows publication signal with polling as a fallback. It reads the latest published state. A busy dashboard can skip intermediate screen updates. The paper account retains all-in whole-lot sizing. The latency measurements use generated inputs and do not establish live-feed continuity or profitability.
-
-To check the saved Doc 243 measurements and source hashes, use a fresh Git checkout with Git on PATH and run `py -3.13 -B research/audits/verify243.py` after setup. This optional check uses a temporary folder and does not connect to the broker. Earlier experiments may require an older source revision or local research files.
-
 ## Start on Windows
 
-Use a synchronized Windows clock and connect mains power. The paper trading system includes eight observer books. [Doc 233](docs/233_EIGHT_OBSERVER_BOOKS_AND_FAST_LIVE_PRICES_29DEC.md) describes their roles. Keep the terminal open during the session. The optional trained Forecast Lab layer is disabled in this snapshot. Its historical model used a different scikit-learn release. The current startup path uses the saved state.
+Use a synchronized Windows clock and connect mains power. The lead, three trials and five comparison books are included. Keep the terminal open during the session. The optional trained Forecast Lab layer is disabled in this snapshot. Its historical model used a different scikit-learn release. The current startup path uses the saved state.
 
-Use **64-bit Python 3.13** with the Windows `py` launcher. Clone or extract the **whole repository** into a short, writable folder. Keep the supplied `data` directory alongside `apex`. The accounts use the saved learning state, rules, probability model and prior-session summaries. Install **Node.js 20 or later** on PATH for the session observer. Reopen PowerShell after installing Node.js and check `node --version`. Keep `research/audits/doc210` for the optional 24-book comparison. No separate research process, replay or raw tick archive is required to launch.
+Use **64-bit Python 3.13** with the Windows `py` launcher. Clone or extract the **whole repository** into a short, writable folder. Keep the supplied `data` directory alongside `apex`. The accounts use the saved learning state, rules, probability model and prior-session summaries. Install **Node.js 20 or later** on PATH for the session observer. Keep `research/audits/doc210` for the optional 24-book comparison. No separate research process, replay or raw tick archive is required to launch.
 
 In PowerShell, open the folder containing `ApexOptions.cmd` and run this once.
 
