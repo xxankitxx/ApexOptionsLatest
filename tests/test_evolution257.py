@@ -151,7 +151,7 @@ def test_menu_pass_confirmation_rotation_and_no_auto_change():
     assert set(lab._ORDERS)==set(lab.BOOKS)
     for order in lab._ORDERS.values():
         assert len(order)==len(lab.MENU) and set(order)==set(lab.MENU)
-    source=dict(valid=True,missed=0,lost=0,runners=1,net=0,drawdown=0)
+    source=dict(valid=True,missed=0,lost=0,trades=1,runners=1,net=0,drawdown=0)
     ds=[dict(day=d,branches=dict(srPaper=dict(mode="protect",base=source,test=dict(source,net=20)))) for d in dates(8)]
     future,rows=lab._book_choices(ds,{},True,state=state,through=dates(20)[-1])
     assert state["srPaper"]["phase"]=="confirm" and future["srPaper"]=="protect"

@@ -141,11 +141,29 @@ def test_unchanged_during_each_trial_and_confirmation():
 
 @pytest.mark.parametrize("net,runner,expected", [(100,1,"protect"),(100,0,"confirm"),(-2,1,"confirm"),(0,1,"confirm")])
 def test_one_variant_at_a_time(net,runner,expected):
-    base = dict(valid=True, missed=0, lost=0, runners=1, drawdown=0, net=0)
+    base = dict(valid=True, missed=0, lost=0, trades=1, runners=1, drawdown=0, net=0)
     ds = [dict(day=f"2027-01-{i:02}",branches=dict(srPaper=dict(mode="protect",base=base,
                test=dict(base,net=net,runners=runner)))) for i in range(4,12)]
     assert lab._book_choices(ds,{},False)[0]["srPaper"]=="protect"
     assert lab._book_choices(ds,{},True,through="2027-01-29")[0]["srPaper"]==expected
+
+
+@pytest.mark.parametrize("net,trades,expected", [(-40,1,"confirm"),(0,0,"confirm"),(40,1,"protect")])
+def test_losing_less_or_not_trading_is_not_a_profit(net,trades,expected):
+    base = dict(valid=True, missed=0, lost=1, trades=2, runners=0, drawdown=900, net=-100)
+    test = dict(base, lost=0, drawdown=0, trades=trades, net=net)
+    ds = [dict(day=f"2027-01-{i:02}",branches=dict(srPaper=dict(mode="protect",base=base,test=test))) for i in range(4,12)]
+    future, rows = lab._book_choices(ds,{},True,through="2027-01-29")
+    assert future["srPaper"] == expected
+    reason = next(r for r in rows if r["book"] == "srPaper")["reason"]
+    assert f"trades 16 to {8*trades}" in reason and "own result" in reason
+
+
+def test_returns_stay_sealed_while_the_block_runs():
+    cases = [dict(f="cover", r="up", ret=5.) for _ in range(14)]
+    sealed = lab._groups({"cover":"Cover"}, cases, "f", {}, False)[0]["detail"]
+    assert "14/14 priced" in sealed and "sealed" in sealed and "+5.00" not in sealed
+    assert "+5.00" in lab._groups({"cover":"Cover"}, cases, "f", {}, True)[0]["detail"]
 
 
 def test_publish_seals_journal_and_hides_portfolios(tmp_path, generated, monkeypatch):

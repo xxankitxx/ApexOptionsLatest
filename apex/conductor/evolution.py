@@ -769,8 +769,11 @@ def publish(data, card, *, late=False, defer_close=False):
             # Re-running the close must not reinstate a skipped session,
             # remove an enrolled signal or replace an unpriced outcome.
             study = snapshot.get("study253", {})
-            if any(old.get(k) != study.get(k) for k in
-                   ("excluded", "excludedDays", "proof", "first30", "interrupted", "method", "mark", "cash")):
+            # An earlier session filled in later moves the running totals. What
+            # this session itself recorded must still be exactly the same.
+            fields = (("excluded", "excludedDays", "proof", "first30", "study", "retired", "method", "mark", "cash", "today")
+                      if old.get("basis") == study.get("basis") else ("today",))
+            if any(old.get(k) != study.get(k) for k in fields):
                 raise ValueError("Cannot change a sealed entry study by rerunning the review.")
         try:
             from . import evolution_learning

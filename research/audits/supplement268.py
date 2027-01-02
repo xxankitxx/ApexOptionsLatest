@@ -25,9 +25,10 @@ def method(root, *, legacy=False):
             text+='session_evidence.cjs\0'+raw.decode('utf8').replace('\r\n','\n')+'\0'
         return hashlib.sha256(text.encode()).hexdigest()
     score=stamp('levels stocks flows model research','insight-')
-    studies=stamp('entry253 exit253 studies253',seed=score[:24])
-    return stamp('accounts254 learning254 sr-paper sr-level-books premium-lab discovery234 forward234 execution234',
-                 seed=studies[:24],worker=not legacy)
+    studies=stamp('entry253 exit253 studies253',seed=score[:24],worker=not legacy)
+    history='' if legacy else 'sr-history '
+    return stamp('accounts254 learning254 sr-paper '+history+'sr-level-books premium-lab discovery234 forward234 execution234',
+                 seed=studies[:24])
 
 
 def observations(run):

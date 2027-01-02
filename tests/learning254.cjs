@@ -7,19 +7,21 @@ const {base}=require('./observer187.cjs');
 global.window={evidenceObserver:true};
 for(const file of ['insight-levels','insight-flows','insight-research','accounts254','learning254'])
   require('../apex/static/'+file+'.js');
-function methodId(names,seed='',prefix=''){
+function methodId(names,seed='',prefix='',worker=false){
   const digest=require('node:crypto').createHash('sha256').update(seed);
   for(const name of names){
     const file=require('node:path').join(__dirname,'../apex',
       name==='session_evidence.cjs'?name:'static/'+prefix+name+'.js');
     digest.update(name+'\0'+require('node:fs').readFileSync(file,'utf8').replace(/\r\n/g,'\n')+'\0');
   }
+  if(worker)digest.update('session_evidence.cjs\0'+require('node:fs').readFileSync(
+    require('node:path').join(__dirname,'../apex/session_evidence.cjs'),'utf8').replace(/\r\n/g,'\n')+'\0');
   return digest.digest('hex');
 }
 const score=methodId(['levels','stocks','flows','model','research'],'','insight-').slice(0,24);
-const study=methodId(['entry253','exit253','studies253'],score).slice(0,24);
-const method=methodId(['accounts254','learning254','sr-paper','sr-level-books','premium-lab',
-  'discovery234','forward234','execution234','session_evidence.cjs'],study);
+const study=methodId(['entry253','exit253','studies253'],score,'',true).slice(0,24);
+const method=methodId(['accounts254','learning254','sr-paper','sr-history','sr-level-books','premium-lab',
+  'discovery234','forward234','execution234'],study);
 const api=window.ApexLearning254,build='deadbeef';
 const day='2027-01-04',expiry='2027-01-05',start=Date.parse(day+'T09:15:00+05:30')/1000;
 const key=rr=>'NIFTY|OPT|'+expiry+'|25000|'+rr;
@@ -215,6 +217,42 @@ function detectors(){
     assert.equal(out.filter(r=>r.kind==='idea'&&r.conflict&&!r.eligible).length,2);
     assert.equal(out.filter(r=>r.kind==='account_signal').length,0);
   }
+  {
+    // A call already signalled is resting. It still argues against the put.
+    const {send}=fixture();
+    assert.ok(send(600,{both:true,external:[news('cover',600)]}).some(r=>r.kind==='idea'&&r.eligible));
+    for(let i=601;i<660;i++)send(i,{both:true});
+    const out=send(660,{both:true,external:[news('failedLow',660),news('failedHigh',660,'PE')]});
+    assert.equal(out.filter(r=>r.kind==='idea'&&r.conflict&&!r.eligible).length,2);
+    assert.ok(!out.some(r=>r.kind==='idea'&&r.eligible));
+    for(let i=661;i<700;i++)send(i,{both:true});
+    const alone=send(700,{both:true,external:[news('failedLow',700)]});
+    assert.ok(!alone.some(r=>r.kind==='idea'),'a resting side alone stays quiet');
+  }
+}
+function followsLive(){
+  // Down 12 %, then 35 minutes: a live book that is still holding has not sold.
+  for(const sale of [true,false]){
+    const {send,rows,lead}=fixture(),p=pair(605);
+    for(let i=540;i<2800;i++){
+      const price=i<620?100:i<700?88:104,o={price};
+      if(i>=605&&i<2750)o.pos=p;
+      if(i===2750&&sale)o.sale=receipt(p,i,price);
+      send(i,o);
+    }
+    const mine=rows.filter(r=>r.book==='apex_edge_base'&&r.kind.startsWith('account_'));
+    assert.ok(mine.some(r=>r.kind==='account_buy'));
+    assert.ok(!mine.some(r=>r.at<start+2750&&['account_trigger','account_sell'].includes(r.kind)));
+    const end=mine.find(r=>r.at>=start+2750);
+    if(sale){assert.equal(end.kind,'account_trigger');assert.equal(end.reason,'Source exit');assert.equal(end.evidence.receipt,start+2750);}
+    else {assert.equal(end.kind,'account_fault');assert.equal(end.reason,'Source vanished without a sale receipt');}
+  }
+}
+function changedContract(){
+  const {send,rows}=fixture();
+  for(let i=540;i<620;i++)send(i,{id:i<610?2:9,events:i===600?[branch()]:[]});
+  const faults=rows.filter(r=>r.kind==='account_fault'&&r.book.startsWith('srPaper_'));
+  assert.deepEqual(faults.map(r=>r.reason),['Contract identity changed','Contract identity changed']);
 }
 function learned(){
   const v=progress({cover:{action:'avoid',lower:-15},'cover/up':{action:'prefer',lower:4}});
@@ -462,6 +500,6 @@ function futurePlan(){
 if(process.argv.includes('--json'))console.log(JSON.stringify(journal(process.argv.includes('--lead'))));
 else{
   const idle=journal(),lead=journal(true);
-  detectors();learned();sampling();tradeDayGaps();farProbes();futurePlan();
+  detectors();followsLive();changedContract();learned();sampling();tradeDayGaps();farProbes();futurePlan();
   console.log(JSON.stringify({cases,steps,idle:idle.rows.length,lead:lead.rows.length,detectors:10}));
 }

@@ -10,6 +10,7 @@ from math import isclose
 from pathlib import Path
 from statistics import fmean
 
+from . import evolution_round as cycle
 from .evolution_evidence import IST, _number, _rows
 from .evolution_sr import _checked as check, _fees, _booked, _paise, _time
 from .opportunity234 import _fresh, _pos, _units
@@ -208,7 +209,7 @@ def review(path, day, trades):
     """Validate both event streams in declared order. No buying or selling logic runs here."""
     opening, finish = None, None
     entries, controls, used, last, booked, waits, reasons = {}, [], set(), {}, {}, set(), Counter()
-    previous, n, breaks, last_event = 0, 0, 0, 0
+    previous, n, breaks, affected, last_event = 0, 0, 0, 0, 0
     for n, r in enumerate(_rows(path, require_newline=True), 1):
         k, t = r["kind"], r["at"]
         check(not finish and r["v"] == 1 and r["seq"] == n and r["day"] == day and
@@ -242,7 +243,11 @@ def review(path, day, trades):
         else:
             check(r["trial"] is opening["trial"])
             if k == "fbBreak":
+                # Every open observation is settled as unknown just before the
+                # break is written. Only a *signal* cut that way costs the day.
                 breaks += 1
+                affected += sum(u["decision"]["kind"] == "fbSignal" and u.get("result", {}).get("verdict") == "unknown"
+                                and u["result"]["at"] == t and u["result"]["why"] == r["why"] for u in entries.values())
                 controls.clear()
             elif k == "fbReject":
                 check(bool(r["why"]))
@@ -285,12 +290,15 @@ def review(path, day, trades):
     if after_close:
         final, gap = finish.get("finalizedAt"), finish.get("firstAfterCloseGap")
         check(_pos(final) and _pos(gap) and max(last_event, _time(day, "15:30")) <= final < gap <= previous)
-    clean = (not breaks and not finish["broken"] and bool(opening.get("build")) and
+    # The owner's rule: exclude only an affected day. A feed pause with no
+    # signal open changed no outcome. A late start or early end still does.
+    clean = (not affected and bool(opening.get("build")) and
              _time(day, "09:15")-2 <= opening["at"] <= _time(day, "09:15")+5 and
              previous >= _time(day, opening["close"])-5)
     check(isinstance(opening["method"], str) and len(opening["method"]) == 24)
     return dict(day=day, policy=POLICY, method=opening["method"], clean=clean, events=n,
                 trial=opening["trial"], build=opening["build"], afterCloseGaps=after_close,
+                pauses=max(breaks, finish["broken"]), affected=affected,
                 proof=opening["proof"], cash=opening["cash"], settings=opening["settings"], signals=probes, positions=details, exits=exits,
                 minutes=len(waits), states=dict(reasons), refused=closing["refused"], counts=closing["counts"])
 
@@ -328,8 +336,8 @@ def close_studies(data, snapshot, paths, previous, evidence):
     frozen = list(prior.get("first30", []))
     check(len(frozen) <= 30)
     before = len(frozen)
-    broken = prior.get("interrupted", False)
-    excluded = True
+    number, retired = prior.get("study", 1), list(prior.get("retired", []))
+    excluded, today = True, None
     mark = prior.get("mark") if proof else snapshot.get("mark")
     ledger = snapshot["accounts"].get("conductor", {})
     account_ok = (ledger.get("valid") and not ledger.get("coverage_issues") and
@@ -343,16 +351,24 @@ def close_studies(data, snapshot, paths, previous, evidence):
         check(account_ok, "Lead account incomplete or unverified")
         report = review(path, day, paths)
         evidence.setdefault("detail", {})["decisions253"] = report
+        today = cycle._digest({k:report[k] for k in ("clean", "method", "cash", "trial", "proof", "build", "signals")})
+        # Mixing methods, capital or trading versions in one study remains
+        # forbidden. An unfinished study is retired as inconclusive, its
+        # signals are never reused, and a new numbered one starts afresh.
+        if proof and before < 30 and (method, cash, mark) != (report["method"], report["cash"], snapshot["mark"]):
+            retired.append(dict(study=number, ended=day, proof=proof, method=method, enrolled=before,
+                                status="Inconclusive · rules changed"))
+            number, proof, frozen, before, mark = number+1, None, [], 0, snapshot["mark"]
+            cash, method = report["cash"], report["method"]
+            evidence.setdefault("issues", []).append("The rules changed. The unfinished entry test is retired and a new one starts.")
+            raise ValueError("Study identity changed")
         if cash is None or not proof:
             cash = report["cash"]
             method = report["method"]
-        # An interrupted session can be skipped. Mixing methods, capital or
-        # trading versions in the same prospective study remains forbidden.
+        # A morning without the plan, or with another one, skips that session.
         if (method != report["method"] or cash != report["cash"] or report["trial"] != bool(proof)
-                or proof != report["proof"] or (proof and before < 30 and mark != snapshot["mark"])):
-            if proof and before < 30:
-                broken = True
-            raise ValueError("Study identity changed")
+                or proof != report["proof"]):
+            raise ValueError("Study plan was not loaded at the open")
         if not report["clean"]:
             evidence.setdefault("issues", []).append("Decision evidence is partial. This day is excluded from the entry test.")
         a, v = report["counts"], report["exits"]
@@ -377,17 +393,20 @@ def close_studies(data, snapshot, paths, previous, evidence):
                 and op.get("settings") == report["settings"] and op.get("paired_horizons", 0) > 0
                 and op["due"] >= op["measured"] >= 2 * op["paired_horizons"]):
             proof = day
-        elif report["clean"] and proof and before < 30 and not broken:
+        elif report["clean"] and proof and before < 30:
             frozen.extend(report["signals"][:30-before])
-        excluded = not report["clean"] or broken
+        excluded = not report["clean"]
     except (ValueError, OSError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError) as exc:
         evidence.setdefault("issues", []).append(f"Decision journal unavailable or inconsistent ({type(exc).__name__}). Results withheld.")
-    summary = _assess(frozen, broken)
+    summary = _assess(frozen, False)
     excluded_days = prior.get("excludedDays", 0) + int(excluded and before < 30)
     snapshot["study253"] = dict(policy=POLICY, method=method, proof=proof, cash=cash, mark=mark,
                                 excluded=excluded, excludedDays=excluded_days,
-                                first30=frozen, interrupted=broken, exits=dict(totals), summary=summary)
+                                first30=frozen, study=number, retired=retired, today=today,
+                                basis=cycle._digest(prior), exits=dict(totals), summary=summary)
     skipped = f"Excluded sessions: {excluded_days}. " if excluded_days else ""
+    if retired:
+        skipped += f"Test {number}. {len(retired)} earlier stopped by a rule change. "
     metrics.append(dict(label="Entry test · first 30", value=f'{len(frozen)}/30 enrolled · {summary["paired"]} complete pairs',
                         note=skipped+(summary["status"]+f' · both horizons verified {proof}. No automatic promotion.' if proof
                               else "Calibration. Waiting for both 60 and 180 second bids on a verified ledger.")))

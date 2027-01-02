@@ -129,6 +129,11 @@ test('273 · stale tick cannot create or renew a sale but a repeat does not canc
     }
     assert.equal(price(4,valid.keep,{t:at+4}).view.at,at);
     assert.equal(price(6.01,valid.keep).state,'old');
+    // The ladder packet usually lands a moment before its own quote.
+    const early=price(.1,null,{t:at+.002,revised:at+.002});
+    assert.equal(early.state,'live');assert.equal(early.view.net,valid.view.net);
+    assert.equal(price(.4,null,{t:at+.3,revised:at+.3}).view.full,null,'an older ladder is still refused');
+    assert.equal(price(.1,null,{t:at+.002,revised:at+.002,bids:[[98.9,650]]}).view.full,null,'the best bid must still match');
     for(const edit of [{top:600},{bid:98.9},{low:98.4},{bids:[[99,650]]},{depth:at-.1},{revised:at+.1}]){
       const missing=price(4,valid.keep,edit);
       assert.equal(missing.state,'old');

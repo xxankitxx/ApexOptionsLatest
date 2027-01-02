@@ -60,9 +60,9 @@ def method_id():
             h.update(b"session_evidence.cjs\0"+recorder+b"\0")
         return h.hexdigest()
     score = version(("levels","stocks","flows","model","research"), prefix="insight-")[:24]
-    study = version(("entry253","exit253","studies253"), score)[:24]
-    return version(("accounts254","learning254","sr-paper","sr-level-books","premium-lab",
-                    "discovery234","forward234","execution234"), study, worker=True)
+    study = version(("entry253","exit253","studies253"), score, worker=True)[:24]
+    return version(("accounts254","learning254","sr-paper","sr-history","sr-level-books","premium-lab",
+                    "discovery234","forward234","execution234"), study)
 
 
 def _settings():
@@ -168,7 +168,7 @@ def _branch(day, end, settings, rows, selected, plan, intervals):
             signals = [dict(d, eligible=True) for d in offers if v == "base" or _passes(mode,d["features"])]
             pair[v] = trial.validate_branch(by_book.pop(key, []), dict(x, books={key:x["books"][key]}),
                                             settings, signals, protected=mode == "protect" and v == "test",
-                                            interruptions=intervals)
+                                            interruptions=intervals, follow=name in BOOKS[:2])
         result[name] = dict(mode=mode, **pair)
     check(not by_book)
     return result
@@ -402,7 +402,12 @@ def _book_choices(records, current, release, *, state=None, through=None, advanc
             fallen = sum(d["test"]["runners"]<d["base"]["runners"] for d in valid)
             worse = max((d["test"]["drawdown"] for d in valid),default=0)>max(
                     (d["base"]["drawdown"] for d in valid),default=0)
-            reason = (f"Losses {losses:+}, net ₹{sum(diff)/100:+,.2f}, fewer runners on {fallen} days. "
+            # Losing less than a losing rule is not a profit. Trading less is
+            # shown beside the losses, so it cannot pass for better trades.
+            earned = sum(_paise(d["test"]["net"]) for d in valid)
+            before, after = (sum(d[v]["trades"] for d in valid) for v in ("base","test"))
+            reason = (f"Losses {losses:+}, trades {before} to {after}, difference ₹{sum(diff)/100:+,.2f}, "
+                      f"own result ₹{earned/100:+,.2f}, fewer runners on {fallen} days. "
                       f"{len(valid)}/{len(sources)} verified source dates, {len(diff)} different.")
             attempts = prior["attempts"] + 1
             # One paired net difference per changed session. Use all ten
@@ -418,7 +423,7 @@ def _book_choices(records, current, release, *, state=None, through=None, advanc
             elif len(valid)<.9*len(sources):
                 action = "Incomplete · retry"
                 state[book] = dict(mode=mode, attempts=attempts,phase="first",through=through)
-            elif (adjusted is not None and adjusted<=5 and sum(diff)>max(diff) and
+            elif (adjusted is not None and adjusted<=5 and sum(diff)>max(diff) and earned>0 and
                   losses<=0 and not fallen and not worse):
                 confirmed = phase=="confirm"
                 action = "Owner review" if confirmed else "Registered for confirmation"
@@ -487,17 +492,19 @@ def _band(v):
     return f" Research band {v['lower']:+.2f}% to {v['upper']:+.2f}%."
 
 
-def _groups(names, cases, by, model):
+def _groups(names, cases, by, model, released):
     rows = []
     for key, label in names.items():
         selected = [s for s in cases if s[by] == key]
         priced = [s["ret"] for s in selected if s["ret"] is not None]
         cell = model.get(key) if by=="f" else None
         detail = f"{len(priced)}/{len(selected)} priced at 180s."
-        if len(priced)>=12:
+        if len(priced)>=12 and not released:
+            detail += " Returns sealed until the comparison ends."
+        elif len(priced)>=12:
             detail += f" Mean after charges {fmean(priced):+.2f}%."
         state = "Insufficient evidence" if len(priced)<12 else "Observing"
-        if cell:
+        if cell and released:
             state = dict(observe="Observing", avoid="Test skipping", prefer="Priority candidate")[cell["action"]]
             detail += f" Equal-day estimate {cell['mean']:+.2f}% over {cell['days']} days."+_band(cell)
             if cell.get("possible20",{}).get("n",0)>=12:
@@ -508,7 +515,7 @@ def _groups(names, cases, by, model):
         if by=="r":
             learned = [f for f in FAMILIES if f+"/"+key in model]
             detail += f" {len(learned)} setup estimates with regime evidence."
-            if learned:
+            if learned and released:
                 f = max(learned, key=lambda f:model[f+"/"+key]["n"])
                 v = model[f+"/"+key]
                 detail += f" Most data · {FAMILIES[f]} {v['mean']:+.2f}% pooled, {v['days']} days."+_band(v)
@@ -623,7 +630,8 @@ def _panel(day,record,issues,cases,model,rows,history,mark):
     return dict(day=day, status=accounts["status"] if record["clean"] or accounts["released"] else "Today's evidence excluded",
                 next=next_step, blockers=issues, learning=learning,coverage=coverage,
                 recovered=trial.public(record["recovered"]) if record.get("recovered") else None,
-                opportunities=_groups(FAMILIES,idle,"f",model), regimes=_groups(REGIMES,cases,"r",model),
+                opportunities=_groups(FAMILIES,idle,"f",model,accounts["released"]),
+                regimes=_groups(REGIMES,cases,"r",model,accounts["released"]),
                 variants=rows+_shadow(history,mark,accounts["released"],accounts["dates"]), accounts=trial.public(accounts))
 
 

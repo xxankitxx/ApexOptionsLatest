@@ -1686,8 +1686,11 @@ micro:microView,pivots:distinct,common:source?.common||[],
          !matchesDepth({bids:d.bids,asks:d.asks,stamp,received:at},now,sample,tick,limit))
         return reject('Waiting for matching bid depth');
       const bids=capped(d.bids,tick.bq),top=bids[0][1];
-      // Never retain cheaper levels across a reduction or a price change.
-      if(stamp+.00005<tick.revised || top<n && stamp+.00005<at && tick.bq<d.bids[0][1])
+      // The ladder and its quote are two packets of one change, the ladder
+      // usually first. Both best prices were just matched and its top size is
+      // capped, so a lead within 50 ms is the same book, not an older one.
+      // Never retain cheaper levels across a reduction or an older change.
+      if(stamp+.05005<tick.revised || top<n && stamp+.00005<at && tick.bq<d.bids[0][1])
         return reject('Awaiting new depth',top<n?top:0);
       const w=walk(bids,n,false);
       if(!w||w.left)return reject('Depth short',w?.filled);

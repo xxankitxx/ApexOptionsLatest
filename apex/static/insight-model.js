@@ -925,7 +925,10 @@
         blocked=Math.max(blocked,tick.time-.00005);
         shown=partial(tick.bq)?tick.bq:0;
         pause(changed?'Bid changed':whole(shown)+' of '+whole(qty)+' visible');
-      }else if(num(tick.revised) && tick.revised>full.at+.00005){
+      }else if(num(tick.revised) && tick.revised>full.at+.00005 &&
+          !(full.quoteAt>=tick.revised-.00005&&tick.revised<=full.depthAt+.05005)){
+        // A sale already priced against the changed quote itself stands,
+        // including the ladder packet that came just ahead of it.
         blocked=Math.max(blocked,tick.revised-.00005);
         pause('Awaiting new depth');
       }

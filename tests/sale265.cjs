@@ -89,7 +89,7 @@ function trial(width,mode){
   assert.equal(events.at(-1).kind,'finish');
   assert.equal(events.at(-1).accounts.missingSource,1);
   assert.equal(events.filter(e=>e.kind==='account_fault'&&e.reason==='Source vanished without a sale receipt').length,
-    mode==='duplicate'?4:0);
+    mode==='duplicate'?6:0);
 }
 for(const width of [8,150])for(const mode of ['pending','protect','duplicate'])trial(width,mode);
 assert.ok(buys&&sales&&protections);

@@ -210,11 +210,16 @@ def _protection_noise(proof, buy, t):
     return keep*interval["prior"]+(1-keep)*abs(b-a)/dt
 
 
-def _exit(r, buy, settings, protected):
+def _exit(r, buy, settings, protected, follow=False):
     kind, t = r["reason"], r["at"]
     if kind == "Source exit":
-        check(r["origin"] == "pair", "Unknown source exit")
+        check(r["origin"] == "pair" or follow, "Unknown source exit")
+        if follow:
+            dated = [r["evidence"][k] for k in ("sourceExit", "receipt") if r["evidence"][k] is not None]
+            check(dated and all(_number(v) and buy["sourceAt"]-5 <= v <= t for v in dated), "Undated source exit")
         return
+    # A copy of a live book has no exits of its own beyond the tested one.
+    check(not follow or kind in ("Protect profit", "Session close"), "Exit differs from the live book")
     if kind != "Protect profit":
         check(r["origin"] == "extra", "Unknown exit")
     if kind == "Time limit":
@@ -301,7 +306,7 @@ def _unseen_sales(absent, x, interruptions):
               "Missing purchase has no matching sale and publication interval")
 
 
-def _audit(book, rows, x, settings, eligible_signals, pair=None, *, protected=False, interruptions=()):
+def _audit(book, rows, x, settings, eligible_signals, pair=None, *, protected=False, interruptions=(), follow=False):
     """One funded position or pending decision at a time. Reconcile to the close."""
     _checkpoint(x, interruptions, branch=pair is None)
     day, end, final = x["day"], x["at"], x["books"][book]
@@ -348,7 +353,7 @@ def _audit(book, rows, x, settings, eligible_signals, pair=None, *, protected=Fa
         if kind == "account_miss":
             check(not buy and ((r["reason"] == "No full ask" and t-signal["at"] >= 5)
                   or (r["reason"] == "Pair priority" and book in ("C", "D") and r["origin"] == "extra")
-                  or (r["reason"] == "Source already sold" and r["origin"] == "pair")
+                  or (r["reason"] == "Source already sold" and (r["origin"] == "pair" or follow))
                   or r["reason"] in ("Unfunded purchase","Signal interrupted","Session ended",
                                       "Source unavailable or delayed")), "Unverified or interrupted order")
             counts["missed"] += 1
@@ -367,7 +372,7 @@ def _audit(book, rows, x, settings, eligible_signals, pair=None, *, protected=Fa
         elif kind == "account_trigger":
             check(buy and not trigger and t >= buy["at"] and t == r["trigger"] and
                   isinstance(r["reason"], str) and r["reason"], "Invalid exit decision")
-            _exit(dict(r, day=day), buy, settings, protected)
+            _exit(dict(r, day=day), buy, settings, protected, follow)
             trigger = r
         elif kind == "account_sell":
             check(trigger and r["qty"] == buy["qty"] and r["trigger"] == trigger["at"] and
@@ -439,12 +444,12 @@ def _why(exc):
     return str(exc)[:100] if type(exc) is ValueError and str(exc) else "Invalid account evidence"
 
 
-def validate_branch(rows, x, settings, eligible_signals, *, protected=False, interruptions=()):
+def validate_branch(rows, x, settings, eligible_signals, *, protected=False, interruptions=(), follow=False):
     """Audit one independent branch. No variant feeds the official comparison."""
     try:
         check(len(x["books"]) == 1)
         s, _, sources = _audit(next(iter(x["books"])), rows, x, settings, eligible_signals,
-                              protected=protected, interruptions=interruptions)
+                              protected=protected, interruptions=interruptions, follow=follow)
         check(not sources, "Unexpected official entry")
         return dict(s, valid=True, issues=[])
     except ERRORS as exc:

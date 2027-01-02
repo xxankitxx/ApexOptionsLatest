@@ -95,7 +95,7 @@
       r.done===0 ? `No sessions counted yet · begins ${day(r.from)}` : `Counting · the result is read once, after session ${n(r.sessions)}`;
     const closed=r.over===true;
     const header = `<h3>${verdict}</h3>`+note(closed?'Compared on shared days after charges. Confirmation requires two matching rounds without objections. The adjusted test is a gate and can miss real improvements in short samples. No automatic switch.':
-      'Leads, test results and daily differences stay hidden until the round ends, so nobody acts on half a result. Only the count of sessions is shown.')+
+      'Leads and the pass or fail checks wait here until the round ends, so nobody acts on half a result. Each paper book\'s own daily result still shows elsewhere on the dashboard and the scorecard.')+
       (closed&&num(r.eligible_days)&&r.eligible_days>0?note(`Live account · ${money(r.live_net_rs)} · ${count(r.live_losing_days,'losing day')}`):'')+
       (lines(r.issues).length?disclosure(`Excluded live sessions · ${lines(r.issues).length}`,list(r.issues)):'');
     const html=rows.map(c=>{

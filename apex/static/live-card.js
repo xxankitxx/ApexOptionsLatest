@@ -126,7 +126,8 @@
       if (!num(b.bid) || b.bid <= 0 || !num(b.ask) || b.ask < b.bid ||
           num(f.bid) && Math.abs(b.bid - f.bid) > .011 || num(f.avg) && b.bid + .011 < f.avg) tag = 'Bid changed';
       else if (num(f.top) && num(b.qty) && b.qty < f.top) tag = 'Bid size fell';
-      else if (num(b.revised) && b.revised > f.at + .00005) tag = 'Awaiting new depth';
+      else if (num(b.revised) && b.revised > f.at + .00005 &&
+          !(f.quoteAt >= b.revised - .00005 && b.revised <= f.depthAt + .05005)) tag = 'Awaiting new depth';
     }
     return { net:tag ? null : quote.net, tag };
   }

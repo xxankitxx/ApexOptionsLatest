@@ -67,6 +67,12 @@ test('premium held up: the card is figures; every sentence of the old card is in
   const hold=cut('function renderHold(','function foldMore(');
   assert.ok(hold.indexOf('act.map(holdGlance)')<hold.indexOf('const top = h; h = "";')&&hold.indexOf('const top = h; h = "";')<hold.indexOf('holdCard(e, v.record, v)'));
 });
+test('late in the day no 30-minute chance is shown',()=>{
+  const fn=new Function('const f1=x=>Number(x).toFixed(1);'+js.slice(js.indexOf('function chance('),js.indexOf('const OIW'))+';return chance;')();
+  const side={p:41,lo:38,hi:44,base:40,formula:42},c={prob:{win5:side,lose5:side,win10:side,lose10:side}};
+  assert.match(fn({},c,{t:'14:57'}),/41\.0 %/);
+  for(const t of ['14:58','15:20']){const h=fn({},c,{t});assert.ok(!h.includes('41.0'));assert.match(h,/not shown after 14:58/);}
+});
 test('indicator, shadow and money panels fold their small print',()=>{
   for(const id of ['$("indcbody")','$("indbbody")','$("shbody")'])assert.ok(js.includes('foldMore('+id+','),id);
   assert.ok(js.includes('foldMore(box, "every strike · how to read this table'));

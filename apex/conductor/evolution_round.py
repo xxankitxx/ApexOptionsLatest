@@ -442,7 +442,7 @@ def assess(spec, dates, records):
     participants = [live, *spec["challengers"]]
     slim = {a: {} for a in participants}
     problems = {a: [] for a in participants}
-    drift, baseline, moved = [], None, []
+    drift, baseline, moved, approved = [], None, [], {}
     need = rounds.clean_days(spec)
     policy = review_policy()
     policy_key = _digest(policy)
@@ -451,6 +451,10 @@ def assess(spec, dates, records):
         accounts = rec.get("accounts") or {}
         mark = rec.get("mark")
         defects = list(rec.get("issues", []))
+        # A rule change approved on a faulty day waits for the first valid day
+        # that runs exactly those rules. The faulty day itself never counts.
+        if rec.get("day") == d and mark and rec.get("rebaseline"):
+            approved[mark] = str(rec["rebaseline"])
         if rec.get("day") != d or not mark:
             defects.append("No verified session record")
         if rec.get("review_policy_id", policy_key) != policy_key:
@@ -464,9 +468,11 @@ def assess(spec, dates, records):
         problem = _account_issue(accounts.get(live) or {})
         if problem is not None:
             defects.append(problem)
-        elif rec.get("rebaseline") and baseline not in (None, mark):
+        elif mark in approved and baseline not in (None, mark):
             baseline = mark
-            moved.append(d + " · " + str(rec["rebaseline"]))
+            moved.append(d + " · " + approved.pop(mark))
+            # The faulty day that carried the approval ran these same rules.
+            drift = [x for x in drift if records[x].get("mark") != mark]
         elif baseline is None:
             baseline = mark
         if baseline is not None and mark != baseline:

@@ -279,10 +279,21 @@
         sourceAt:origin==='pair'?u.t_in:u.signal,signal:t,key:u.key,rr:u.rr,strike:u.strike,expiry:u.expiry,
         instrument:origin==='pair'?u.id:u.instrument,family:origin==='pair'?u.src:u.family,
         lot:s.lot_size,slice:s.slice_limit});
+      // A research copy of a live book leaves when the live trade does. Only
+      // its one dated sale, or its pending sale, can say so. Never a guess.
+      function left(a){
+        const live=s.pos;
+        if(live&&live.key===a.key&&live.t_in===a.follow)
+          return live.pending?{sourceExit:live.pending.since??null,receipt:null}:null;
+        const sales=Array.isArray(s.trades)?s.trades.filter(r=>r?.key===a.key&&r.t_in===a.follow):[];
+        return sales.length===1?{sourceExit:sales[0].exit_trigger_t??null,receipt:sales[0].t_out??null}:{lost:true};
+      }
       let extras;
       for(const u of signals){
         if(!u?.eligible||u.signal!==t||u.id==null||seen.has('extra:'+u.id))continue;
-        const a=signal(u,'extra');seen.add(a.id);(extras??=[]).push([a,u]);
+        const a=signal(u,'extra');seen.add(a.id);
+        if(positive(u.sourceAt))a.follow=u.sourceAt;
+        (extras??=[]).push([a,u]);
       }
       const lookup=()=>heroes??=root.ApexFlows.heroRows(s);
       // Reuse the last identical price inquiry only within this one
@@ -395,9 +406,14 @@
               source={sourceExit:sales?.get(a.id)?.exit_trigger_t??p?.pending?.since??null,
                 receipt:sales?.get(a.id)?.t_out??null};
             }
-            if(a.origin==='extra'){
+            if(opts.follow){
+              const exit=left(a);
+              if(exit?.lost)return fault('Source vanished without a sale receipt');
+              if(exit){due='Source exit';source=exit;}
+            }
+            if(a.origin==='extra'&&!due){
               if(hh>=(a.expiry===day?zeroFlat:flat))due='Session close';
-              else if(t-h.fill>=hold)due='Time limit';
+              else if(!opts.follow&&t-h.fill>=hold)due='Time limit';
             }
             if(opts.adaptive&&!due&&!future(h,s,healthy))b.futuresPauses++;
           }
@@ -435,7 +451,7 @@
             return;
           }
           b.status='Holding · full bid observed';
-          if(a.origin==='extra'){
+          if(a.origin==='extra'&&!opts.follow){
             if(net<=-h.debit*stop/100)return trigger('Stop',{net,mark:keep(q)});
             if(net>=h.debit*target/100)return trigger('Target',{net,mark:keep(q)});
           }
@@ -450,7 +466,7 @@
         if(c.order){
           const a=c.order;
           if(a.origin==='extra'&&pairBook&&busy)miss('Pair priority');
-          else if(sold(a)||a.origin==='pair'&&pair!==a.id)miss('Source already sold');
+          else if(opts.follow&&left(a)||sold(a)||a.origin==='pair'&&pair!==a.id)miss('Source already sold');
           else if(gap||!healthy||!inHours()||!unchanged(a,s))miss('Signal interrupted');
           else if(t-a.signal>5)miss('No full ask');
           else{

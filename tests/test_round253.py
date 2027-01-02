@@ -130,6 +130,20 @@ def test_uncovered_lead_cannot_move_an_existing_baseline():
     assert report["eligible_dates"] == dates[:1] + dates[3:]
 
 
+def test_approval_on_a_faulty_day_waits_for_the_first_valid_day_with_those_rules():
+    spec, dates = er.window("2027-02-01")
+    rows = {d: session(d, "same" if i == 0 else "new") for i, d in enumerate(dates)}
+    rows[dates[1]].update(rebaseline="Owner approved")
+    rows[dates[1]]["accounts"][spec["live"]]["coverage_issues"] = ["Broken close"]
+    report = er.assess(spec, dates, rows)
+    assert report["mark"] == "new" and report["eligible_dates"] == dates[:1] + dates[2:]
+    assert report["rebaselined"] == [dates[2] + " · Owner approved"]
+    assert not report["rules_changed"]
+    # Without an approval the same change still voids every later day.
+    rows[dates[1]].pop("rebaseline")
+    assert er.assess(spec, dates, rows)["eligible_dates"] == dates[:1]
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_two_fresh_full_windows_needed_for_confirmation(tmp_path, changed):
     base = er.folder(tmp_path)

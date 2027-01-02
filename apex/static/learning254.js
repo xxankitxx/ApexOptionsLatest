@@ -6,6 +6,7 @@
   const round=x=>Math.round((x+Number.EPSILON)*100)/100;
   const sources=['apex_edge','spot_orb45','srPaper','srPaperWeighted','srLevel','srAgree','srTrap',
     'labExpansion','labContinuation','labProtection'];
+  const leads=sources.slice(0,2);
   const longGrids=[60,120,360], sessions=['up','down','quiet','range','unknown'];
   const local=['avwap','reversal','heavy','divergence','vacuum','premium','trend'];
   const externalTypes=['failedLow','failedHigh','cover'];
@@ -156,6 +157,9 @@
       const test=plan.variants[book]??'protect';
       const variants={};
       for(const v of ['base','test'])variants[book+'_'+v]={entries:true,includePair:false,
+        // The two live books leave when the live trade does. Their own exits
+        // are then the baseline, including the profit lock of Opening range.
+        follow:leads.includes(book),
         adaptive:v==='test'&&test==='protect',accept:d=>v==='base'||test==='protect'||
           test==='confirm'&&d.features.flow>0&&d.features.stocks>0||
           test==='structure'&&d.features.structure>0&&d.features.stocks>0||
@@ -503,16 +507,19 @@
           const tags=z.tags.sort((a,b)=>lower(b)-lower(a));
           const d=proposal('idle',tags[0],h,h,tags,z.view.x);
           d.baseline=z.view.b;
-          if(t-(last.get(d.expiry+'/'+d.rr)??-Infinity)<180){decline(z,'cooldown');continue;}
-          candidates.push({z,d,spread:(h.ask-h.bid)/h.ask,distance:validSpot?Math.abs(h.strike-s.spot):0});
+          const cooled=t-(last.get(d.expiry+'/'+d.rr)??-Infinity)<180;
+          candidates.push({z,d,cooled,spread:(h.ask-h.bid)/h.ask,distance:validSpot?Math.abs(h.strike-s.spot):0});
         }
         candidates.sort((a,b)=>(b.d.forecast?.lower??0)-(a.d.forecast?.lower??0)||
           a.spread-b.spread||a.distance-b.distance);
         // No multiplier for correlated strikes. Pick one per direction,
         // trace all displaced news, and keep opposing explanations paired.
-        const winners=[];
+        // A waiting side still counts as an opposing explanation. It only
+        // steps aside when no side that could trade is present with it.
+        const winners=[],open=candidates.some(c=>!c.cooled);
         for(const c of candidates){
-          if(winners.some(w=>w.d.rr===c.d.rr))decline(c.z,'lowerRank');
+          if(c.cooled&&(!open||winners.some(w=>w.d.rr===c.d.rr)))decline(c.z,'cooldown');
+          else if(winners.some(w=>w.d.rr===c.d.rr))decline(c.z,'lowerRank');
           else winners.push(c);
         }
         const conflict=winners.length>1;

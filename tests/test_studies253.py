@@ -169,7 +169,7 @@ def test_skip_only_interrupted_study_day(tmp_path, monkeypatch, fault):
     proof = "2027-01-04"
     frozen = [probe(i) for i in range(29)]
     prior = dict(proof=proof, first30=frozen, cash=100000, method="a"*24, mark="v")
-    report = dict(trial=True, proof=proof, clean=fault != "gap", method=prior["method"], cash=100000,
+    report = dict(trial=True, proof=proof, clean=fault != "gap", method=prior["method"], cash=100000, build="v",
                   signals=[probe(111)], exits={}, counts=dict(breaches=1,recoveries=1,signals=1),
                   refused={}, states={}, minutes=1)
     def review(*args):
@@ -185,21 +185,21 @@ def test_skip_only_interrupted_study_day(tmp_path, monkeypatch, fault):
         return snapshot, evidence
     skipped, evidence = day("2027-01-05", {"study253":prior, "mark":"v"})
     first = skipped["study253"]
-    assert evidence["issues"] and first["first30"] == frozen and not first["interrupted"]
+    assert evidence["issues"] and first["first30"] == frozen
     assert first["excluded"] and first["excludedDays"] == 1
     fault = None
     report.update(clean=True, signals=[dict(probe(222), verdict="unknown", pct=None), probe(333)])
     later, evidence = day("2027-01-06", skipped)
     last = later["study253"]
     assert not evidence.get("issues") and not last["excluded"] and last["excludedDays"] == 1
-    assert not last["interrupted"] and last["first30"] == frozen + report["signals"][:1]
+    assert last["study"] == 1 and not last["retired"] and last["first30"] == frozen + report["signals"][:1]
     assert "missing" in last["summary"]["status"]
 
 
 @pytest.mark.parametrize("change", ["method", "mark", "cash", "proof"])
-def test_changed_trial_identity_stays_blocked(tmp_path, monkeypatch, change):
+def test_changed_rules_retire_the_study_and_a_wrong_plan_costs_one_day(tmp_path, monkeypatch, change):
     prior = dict(proof="2027-01-04", first30=[probe(1)], cash=100000, method="a"*24, mark="v")
-    report = dict(trial=True, proof=prior["proof"], clean=True, method=prior["method"], cash=100000,
+    report = dict(trial=True, proof=prior["proof"], clean=True, method=prior["method"], cash=100000, build="v",
                   signals=[probe(2)], exits={}, counts=dict(breaches=1,recoveries=1,signals=1),
                   refused={}, states={}, minutes=1)
     snapshot = dict(day="2027-01-05", mark="w" if change=="mark" else "v",
@@ -210,7 +210,36 @@ def test_changed_trial_identity_stays_blocked(tmp_path, monkeypatch, change):
     evidence = {}
     studies.close_studies(tmp_path, snapshot, [], {"study253":prior}, evidence)
     s = snapshot["study253"]
-    assert s["interrupted"] and s["first30"] == prior["first30"] and evidence["issues"]
+    assert evidence["issues"] and s["excluded"]
+    if change == "proof":                       # the morning loaded another plan: that day only
+        assert s["first30"] == prior["first30"] and s["study"] == 1 and not s["retired"]
+        return
+    # The signals of the stopped study are never carried into the next one.
+    assert s["study"] == 2 and s["first30"] == [] and s["proof"] is None
+    assert s["retired"][0]["enrolled"] == 1 and "Inconclusive" in s["retired"][0]["status"]
+    assert (s["method"], s["cash"], s["mark"]) == (report["method"], report["cash"], snapshot["mark"])
+    # A finished study stands. A later rule change cannot restart it.
+    done = dict(prior, first30=[probe(i) for i in range(30)])
+    studies.close_studies(tmp_path, snapshot, [], {"study253":done}, {})
+    assert snapshot["study253"]["first30"] == done["first30"] and snapshot["study253"]["study"] == 1
+
+
+def test_a_pause_costs_the_day_only_when_it_cut_an_open_signal(tmp_path, calls, exits):
+    day, trades = calls["day"], exits["trades"]
+    def read(rows):
+        return studies.review(journal(tmp_path, [dict(r, seq=i) for i, r in enumerate(rows, 1)]), day, trades)
+    def pause(at):
+        return dict(kind="fbBreak", why="noData", at=at, day=day, v=1, trial=True)
+    rows = observations(calls, exits)
+    last = max(i for i, r in enumerate(rows) if r["kind"] == "fbResult")
+    rows[-1]["summary"]["broken"] = 1
+    idle = read(rows[:last+1] + [pause(rows[last]["at"])] + rows[last+1:])
+    assert idle["clean"] and idle["pauses"] == 1 and idle["affected"] == 0
+    signal = next(r["id"] for r in rows if r["kind"] == "fbSignal")
+    at = next(i for i, r in enumerate(rows) if r["kind"] == "fbResult" and r["id"] == signal)
+    rows[at].update(verdict="unknown", why="noData", net=None, returnPct=None)
+    cut = read(rows[:at+1] + [pause(rows[at]["at"])] + rows[at+1:])
+    assert not cut["clean"] and cut["affected"] == 1 and cut["signals"][0]["verdict"] == "unknown"
 
 
 def test_partial_calibration_cannot_arm_trial(tmp_path, monkeypatch):
@@ -267,7 +296,8 @@ def test_calibration_seal_to_next_session(tmp_path, monkeypatch):
         proof = view["studyGate"]["proof"]
     # The same session may never be silently excluded or reinstated on review.
     path = folder/("decisions-"+day+".jsonl")
-    rows[-1]["summary"]["broken"] = 1
+    early = rows[-1]["at"]
+    rows[-1]["at"] = rows[-1]["summary"]["at"] = early-60
     journal(folder, rows).replace(path)
     with pytest.raises(ValueError, match="sealed entry study"):
         ev.publish(tmp_path, card)
@@ -278,10 +308,35 @@ def test_calibration_seal_to_next_session(tmp_path, monkeypatch):
     for row, clock in zip(rows, ("09:15","15:45")):
         row.update(day=day, at=studies._time(day, clock))
     rows[-1]["summary"].update(day=day, at=rows[-1]["at"])
+    end = rows[-1]["at"]
+    rows[-1]["at"] = rows[-1]["summary"]["at"] = end-60
     journal(folder, rows).replace(path)
     ev.publish(tmp_path, card)
     assert cycle.read(cycle.folder(tmp_path)/"days"/(day+".json"))["study253"]["excluded"]
-    rows[-1]["summary"]["broken"] = 0
+    rows[-1]["at"] = rows[-1]["summary"]["at"] = end
     journal(folder, rows).replace(path)
     with pytest.raises(ValueError, match="sealed entry study"):
         ev.publish(tmp_path, card)
+
+
+def test_evening_review_runs_after_an_earlier_session_is_filled_in(tmp_path, monkeypatch):
+    """Session 3 closes before the missed session 2 is added. Its own record stands and the totals move."""
+    from apex.conductor import evolution_round as cycle
+    report = dict(trial=True, proof="2027-01-04", clean=True, method="a"*24, cash=100000, build="v", signals=[probe(3)],
+                  exits={}, counts=dict(breaches=1,recoveries=1,signals=1), refused={}, states={}, minutes=1)
+    monkeypatch.setattr(studies, "review", lambda *a: report)
+    first = dict(mark="v", study253=dict(proof="2027-01-04", first30=[probe(1)], cash=100000, method="a"*24, mark="v"))
+    def close(day, previous):
+        snapshot = dict(day=day, mark="v", accounts=dict(conductor=dict(valid=True, trades=0)))
+        studies.close_studies(tmp_path, snapshot, [], previous, {})
+        return snapshot
+    early = close("2027-01-06", first)["study253"]
+    report["signals"] = [probe(2)]
+    middle = close("2027-01-05", first)
+    report["signals"] = [probe(3)]
+    late = close("2027-01-06", middle)["study253"]
+    assert early["basis"] != late["basis"] and early["today"] == late["today"]
+    assert [p["id"] for p in late["first30"]] == ["1", "2", "3"]
+    report["signals"] = [probe(3, -1)]
+    assert close("2027-01-06", middle)["study253"]["today"] != early["today"]
+    assert cycle._digest(first["study253"]) == early["basis"]

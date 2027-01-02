@@ -31,7 +31,7 @@ function exercise(mode){
     }
     send(2,p);
     assert.ok(rows().some(x=>x.kind==='account_buy'&&x.book==='A0'));
-    const open=mode==='held';
+    const open=mode==='held'||mode==='stalled';
     if(!open){
       // Both the source and the independent branch exit on the same publication.
       const px=mode==='loss'?75:125;
@@ -44,6 +44,11 @@ function exercise(mode){
     if(mode==='corrupt'){
       const list=rows();list.at(-1).seq+=3;
       fs.writeFileSync(file,list.map(x=>JSON.stringify(x)).join('\n')+'\n');
+    }
+    if(mode==='stalled'){
+      // The worker lived on for four seconds after Evolution had stopped.
+      const old=ctx.read();assert.equal(old.srObserver.evolutionAt,base+2);
+      old.at=old.srObserver.lastAt=base+6;fs.writeFileSync(ctx.snap,JSON.stringify(old));
     }
     const before=fs.readFileSync(file);
     if(mode==='foreign'){
@@ -97,4 +102,4 @@ function exercise(mode){
   }
 }
 if(process.argv.includes('--json'))console.log(JSON.stringify(exercise('cash')));
-else {for(const mode of ['cash','loss','pending','held','torn','corrupt','foreign'])exercise(mode);console.log('7 restart cases passed');}
+else {for(const mode of ['cash','loss','pending','held','stalled','torn','corrupt','foreign'])exercise(mode);console.log('8 restart cases passed');}

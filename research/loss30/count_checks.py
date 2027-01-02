@@ -2,6 +2,7 @@
     py -3.13 research/loss30/count_checks.py [first day] [last day]      default: from 2026-12-28
 B  DEARER   : on an ordinary (not expiry) day, a pullback buy whose option price at the signal is above its price when Nifty last crossed this level on the way out.
 A  KNIFE    : a Pullback buy (any day) with the futures push against it: signal_trig.z under -1.5.
+The first 30 refused trades are final. One without a recorded price stays among them, is never replaced, and makes the check INCONCLUSIVE.
 Mark, fixed 25 Dec 2026, at exactly 30 refused trades: they average below -1 %, at least 4 points worse than the kept trades, and are still worse without the refused trade that lost most.
 Results are after spread and charges, from the recorded bid and ask at the buying and selling second."""
 import json, os, sys, tempfile, numpy as np
@@ -61,7 +62,12 @@ def rows(a, z):
         b = json.loads(p.read_bytes()); T = [t for t in (b.get("books", b).get("apex_edge") or {}).get("trades", []) if t.get("t_out") and not t.get("adjustment")]
         if not T: continue
         P = prices(p.stem, {t["key"] for t in T})
-        if P is None: print(p.stem, "has no recorded prices, left out"); continue
+        if P is None:
+            print(p.stem, "has no recorded prices, its results are unknown")
+            for t in T:
+                q = (t.get("signal_trig") or {}).get("z"); dated = "PULLBACK" in (t.get("ep_type") or "") and t.get("dte_in", 1) > 0
+                yield p.stem, t["time_in"], np.nan, None if dated else np.nan, np.nan if q is None else q
+            continue
         A, K, base = P; sp = A[K.index("NIFTY|SPOT"), 900:, 0]
         for t in T:
             k = K.index(t["key"]); i, j = int(t["t_in"]) - base, int(t["t_out"]) - base; cost = (A[k, j, 1] / A[k, i, 3] - 1) * 100 - .30
@@ -69,15 +75,18 @@ def rows(a, z):
             if pull and t.get("dte_in", 1) > 0 and s > 120: lv = feat(sp, s, A[k, 900:, 0])["dear_lvl"]
             q = (t.get("signal_trig") or {}).get("z"); yield p.stem, t["time_in"], float(cost), float(lv), np.nan if q is None else q
 def main(a="2026-12-28", z="9999"):
-    T = [r for r in rows(a, z) if r[2] == r[2]]; print(f"Pullback trades with prices: {len(T)}, lost {sum(r[2] <= 0 for r in T)}")
-    for name, f in (("B dearer than when Nifty was last here", lambda r: r[3] > 0), ("A falling knife", lambda r: r[4] < -1.5)):
-        n = 0; ref = []; kept = []
+    T = list(rows(a, z)); known = [r for r in T if r[2] == r[2]]; print(f"Pullback trades with prices: {len(known)}, lost {sum(r[2] <= 0 for r in known)}; without: {len(T) - len(known)}")
+    for name, f in (("B dearer than when Nifty was last here", lambda r: None if r[3] is None else r[3] > 0), ("A falling knife", lambda r: r[4] < -1.5)):
+        ref = []; kept = []; unsorted = 0
         for r in T:
             if len(ref) == 30: break
-            (ref if f(r) else kept).append(r[2])
-        print(f"{name}: {len(ref)} of 30 counted, {sum(x <= 0 for x in ref)} lost, {sum(x > 0 for x in ref)} won")
+            side = f(r)
+            if side is None: unsorted += 1; continue
+            (ref if side else kept).append(r[2])
+        lost = sum(x != x for x in ref); whole = ref; ref = [x for x in ref if x == x]; kept = [x for x in kept if x == x]
+        print(f"{name}: {len(whole)} of 30 counted, {sum(x <= 0 for x in ref)} lost, {sum(x > 0 for x in ref)} won, {lost} unknown" + (f"; {unsorted} trades could not be sorted" if unsorted else ""))
         if not ref or not kept: print("   nothing to judge yet"); continue
         m, o = np.mean(ref), np.mean(kept); w = np.mean(sorted(ref)[1:]) if len(ref) > 1 else np.nan
         print(f"   refused {m:+.2f} % a trade, kept {o:+.2f}; refused without its worst {w:+.2f}")
-        print("   " + ("NOT SETTLED YET: do not decide on this" if len(ref) < 30 else "PASS" if m < -1 and m <= o - 4 and w < o else "FAIL: drop it"))
+        print("   " + ("NOT SETTLED YET: do not decide on this" if len(whole) < 30 else f"INCONCLUSIVE: {lost} results and {unsorted} sortings are missing" if lost or unsorted else "PASS" if m < -1 and m <= o - 4 and w < o else "FAIL: drop it"))
 if __name__ == "__main__": main(*sys.argv[1:3])

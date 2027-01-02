@@ -374,6 +374,9 @@
   // 7 Dec: the chances beside an event (apex/engine/revprob.py): first-passage mathematics corrected to the tapes
   function chance(e, c, v) {
     const p = c.prob;
+    // The two chances assume a full 30 minutes ahead. The checked prices end at 15:28.
+    const [hh, mm] = String(v?.t || "").split(":").map(Number);
+    if (hh * 60 + mm >= 898) return `<div class="ph-prob none">Chance of winning: not shown after 14:58. It assumes 30 minutes are left.</div>`;
     if (!p || !p.win10) return `<div class="ph-prob none">Chance of winning: no checked model on file, so none is shown.</div>`;
     const one = (x) => {
       const w = p["win" + x], l = p["lose" + x], r = w.rel;

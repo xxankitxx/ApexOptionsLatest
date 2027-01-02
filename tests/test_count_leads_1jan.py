@@ -238,3 +238,16 @@ def test_nightly_freeze_survives_restart_changing_source_and_missing_cache(tmp_p
     dayfile.write_text("{}")
     C.main(day)
     assert report.read_bytes() == expected
+
+
+def test_pullback_count_keeps_a_trade_without_prices_among_its_first_thirty(tmp_path, monkeypatch, capsys):
+    import count_checks as K
+    lost = [("2027-01-04", f"10:{i:02}", -9., 1., -2.) for i in range(40)]
+    kept = [("2027-01-04", "09:30", 5., -1., 0.)]*5
+    monkeypatch.setattr(K, "rows", lambda a, z: iter(kept + lost))
+    K.main(); out = capsys.readouterr().out
+    assert out.count("PASS") == 2 and "INCONCLUSIVE" not in out
+    lost[3] = (*lost[3][:2], np.nan, None, -2.)
+    K.main(); out = capsys.readouterr().out
+    assert "PASS" not in out and out.count("INCONCLUSIVE") == 2
+    assert "30 of 30 counted, 29 lost, 0 won, 1 unknown" in out and "1 trades could not be sorted" in out

@@ -68,7 +68,7 @@ def test_reader_rejects_same_side_across_strikes(tmp_path):
 
 def test_ten_book_luck_check_in_both_blocks():
     def block(deltas):
-        base=dict(valid=True,missed=0,lost=0,runners=0,net=0,drawdown=0)
+        base=dict(valid=True,missed=0,lost=0,trades=1,runners=0,net=0,drawdown=0)
         return [dict(day=f'2027-02-{i:02}',branches=dict(srPaper=dict(mode='protect',base=base,test=dict(base,net=v))))
                 for i,v in enumerate(deltas,1)]
     weak=block([10]*7+[-1])
@@ -88,7 +88,7 @@ def test_ten_book_luck_check_in_both_blocks():
 
 
 def test_no_reusing_a_date_to_earn_confirmation():
-    base=dict(valid=True,missed=0,lost=0,runners=0,net=0,drawdown=0)
+    base=dict(valid=True,missed=0,lost=0,trades=1,runners=0,net=0,drawdown=0)
     record=dict(branches=dict(srPaper=dict(mode='protect',base=base,test=dict(base,net=20))))
     records=[dict(record,day=f'2027-01-{d:02}') for d in range(4,12)]
     state={}

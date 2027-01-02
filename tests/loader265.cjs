@@ -34,7 +34,7 @@ const {settings}=require('./premium232.cjs');
 const roots=[...new Set([...process.argv.slice(2).map(p=>path.resolve(p)),path.resolve(__dirname,'..')])];
 const core=['levels','stocks','flows','model','research'];
 const studies=['entry253','exit253','studies253'];
-const accounts=['accounts254','learning254','sr-paper','sr-level-books','premium-lab','discovery234','forward234','execution234'];
+const accounts=['accounts254','learning254','sr-paper','sr-history','sr-level-books','premium-lab','discovery234','forward234','execution234'];
 const files=[...core.map(k=>'insight-'+k),'insight-extremes','sr-history','sr-paper','sr-level-books','premium-lab',
   'discovery234','execution234','forward234',...studies,'accounts254','learning254'];
 let runs=0;
@@ -59,11 +59,11 @@ for(const root of roots)for(const capture of typeof mod.registerHooks==='functio
       }).join('');
       return crypto.createHash('sha256').update(seed+text+suffix).digest('hex');
     }
-    const score=expected(core,'','insight-'),study=expected(studies,score.slice(0,24));
-    const worker=fs.readFileSync(path.join(root,'apex/session_evidence.cjs'),'utf8');
+    const score=expected(core,'','insight-'),worker=fs.readFileSync(path.join(root,'apex/session_evidence.cjs'),'utf8');
     const suffix=root===path.resolve(__dirname,'..')||worker.includes("digest.update('session_evidence.cjs")
       ?'session_evidence.cjs\0'+worker.replace(/\r\n/g,'\n')+'\0':'';
-    assert.deepEqual(hashes,[score,study,expected(accounts,study.slice(0,24),'',suffix)]);
+    const study=expected(studies,score.slice(0,24),'',suffix);
+    assert.deepEqual(hashes,[score,study,expected(accounts,study.slice(0,24))]);
     runs++;
   }finally{fs.rmSync(box,{recursive:true,force:true});}
 }

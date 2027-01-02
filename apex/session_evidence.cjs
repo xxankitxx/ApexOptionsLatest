@@ -558,10 +558,10 @@ function main(dir,live,suffix='',timers=null,sources=null) {
         if(!row.recovery||row.day!==day||row.v!==1||!Number.isSafeInteger(row.seq)||row.seq<=0||
            !Number.isFinite(row.at)||ist(row.at)!==day||row.at>now+.25||seal!==seal254(row))
           throw Error('Unverified Evolution checkpoint');
-        // A newer, same-worker-build snapshot can narrow the reported outage.
-        // Only the journal determines settled balances and outstanding work.
-        const through=previous?.gatewayBuild===gatewayBuild&&previous?.srObserver?.lastAt===previous?.at&&
-          previous?.at>row.at?previous.at:row.at;
+        // Only Evolution's own last completed reading can narrow its outage.
+        // The worker may have run on after this comparison had stopped.
+        const alive=previous?.gatewayBuild===gatewayBuild&&previous.srObserver?.evolutionAt;
+        const through=alive>row.at&&alive<=previous.at?alive:row.at;
         lab.restore(row.recovery,through);
         index254=row.seq;
       }
@@ -606,6 +606,7 @@ function main(dir,live,suffix='',timers=null,sources=null) {
         }
         fs.appendFileSync(file254,lines,{flag:rows[0].kind==='start'?'wx':'a'});
       }
+      if(srObserver&&!terminal)srObserver.evolutionAt=s.published_s;
       if(terminal)lab254=null;
     }catch(e){lab254=null;note('Evolution comparison stopped · '+where(e));}
   }
@@ -774,17 +775,17 @@ function main(dir,live,suffix='',timers=null,sources=null) {
     for(const name of ['entry253','exit253','studies253']){
       addSource(digest,name,name);
     }
+    // The recorder itself controls what each study and funded trial sees. Stamp
+    // it once, before consuming stdin, using the reader's newline convention.
+    const worker=fs.readFileSync(__filename,'utf8');
+    digest.update('session_evidence.cjs\0').update(worker.replace(/\r\n/g,'\n')).update('\0');
     studyMethod=digest.digest('hex').slice(0,24);
   }catch(e){note('Decision study version unavailable');}
   if(studyMethod&&win.ApexLearning254)try{
     const digest=require('node:crypto').createHash('sha256').update(studyMethod);
-    for(const name of ['accounts254','learning254','sr-paper','sr-level-books','premium-lab','discovery234','forward234','execution234']){
+    for(const name of ['accounts254','learning254','sr-paper','sr-history','sr-level-books','premium-lab','discovery234','forward234','execution234']){
       addSource(digest,name,name);
     }
-    // The recorder itself controls what each funded trial sees. Stamp it
-    // once, before consuming stdin, using the reader's newline convention.
-    const worker=fs.readFileSync(__filename,'utf8');
-    digest.update('session_evidence.cjs\0').update(worker.replace(/\r\n/g,'\n')).update('\0');
     method254=digest.digest('hex');
   }catch(e){note('Evolution method unavailable');}
   const calc=win.ApexEvidence.create(), history=win.ApexResearch.create(), extremes=win.ApexExtremes.create();

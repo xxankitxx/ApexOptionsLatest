@@ -76,9 +76,9 @@ for(let i=0;i<=910;i++){
   rows.push(...b.rows);
 }
 assert.equal(rows.filter(x=>x.kind==='account_buy').length,6);
-assert.equal(rows.filter(x=>x.kind==='account_sell').length,4);
+assert.equal(rows.filter(x=>x.kind==='account_sell').length,6);
 assert.deepEqual(rows.filter(x=>x.kind==='account_fault').map(x=>x.reason),
-  ['Contract identity changed','Contract identity changed']);
+  [],'both copies left with the live sale, before the contract changed');
 assert.equal(rows.at(-1).kind,'finish');
 assert.equal(rows.at(-1).coverage.failures,0);
 console.log({reference:!!process.argv[2],compared:911,rows:rows.length,first,total:[before.stats,after.stats]});
